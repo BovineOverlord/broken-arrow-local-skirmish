@@ -35,6 +35,9 @@ $methods = @(
     'static UnitModData MakeSpawnUnit('
     'void CycleAiDeck('
     'void CycleAiPlayer('
+    'string TeamSizeText('
+    'void CycleTeamSize('
+    'void ToggleAiSlot('
 ) | ForEach-Object { Get-MethodSource $_ }
 
 $prefix = @'
@@ -132,7 +135,8 @@ static class SharedPlayerDeck {
         Assigned[uid] = output;
     }
 }
-class Player { public int UID; public bool IsBot = true; public string PlayerName = "AI"; }
+enum LobbySlotStatus { Occupied=10, Locked=20, OccupiedByBot=40 }
+class Player { public LobbySlotStatus SlotStatus = LobbySlotStatus.OccupiedByBot; public int UID; public bool IsBot = true; public string PlayerName = "AI"; }
 class GameSessionContext {
     public Player CurrentPlayer;
     public readonly Dictionary<int, Player> Players = new Dictionary<int, Player>();
@@ -155,6 +159,7 @@ public class Checks {
     readonly List<string> _deckNames = new List<string>();
     readonly List<AiSlot> _aiSlots = new List<AiSlot>();
     readonly Dictionary<int, IDeckDataModel> _battleAiDecks = new Dictionary<int, IDeckDataModel>();
+    readonly HashSet<int> _battleDisabledAi = new HashSet<int>();
     readonly Dictionary<int, int> _aiWaveCounts = new Dictionary<int, int>();
     static readonly Random _rng = new Random(123);
     internal static Checks Active;
@@ -268,6 +273,65 @@ $suffix = @'
         ScenariosService.ActiveScenario=new ScenarioSource { Folder="elsewhere",Name="Other",MetaFile=scenario.MetaFile };
         Check(ReferenceEquals(Activate(source),source.UnitInfo) && !c._deckOverridesActive, "Other map inherited spawn override");
         ScenariosService.ActiveScenario=scenario;
+        c.ClearBattleAiDecks();
+    }
+    static void TeamSizeChecks(Checks c, MissionLoader loader, ScenarioSource scenario, Deck human) {
+        c.RefreshAiSlots();
+        Check(c.TeamSizeText()=="5v5", "Default setup must retain full teams");
+        Check(c._aiSlots.FindAll(s=>s.TeamSide==0).Count==4 && c._aiSlots.FindAll(s=>s.TeamSide==1).Count==5, "Slot teams not recorded");
+        c._aiSlots[0].DeckIndex=1;
+        for(int size=1;size<=5;size++) {
+            c.CycleTeamSize(1);
+            Check(c.TeamSizeText()==size+"v"+size, "Balanced preset/wrap incorrect");
+            c.PrepareDecks(scenario,human);
+            Check(c._battleAiDecks.Count==size*2-1 && c._battleDisabledAi.Count==10-size*2, "Preset snapshot does not match team size");
+        }
+        c.CycleTeamSize(-1);
+        Check(c.TeamSizeText()=="4v4", "Backward preset cycle incorrect");
+        c.CycleTeamSize(-3);
+        Check(c.TeamSizeText()=="1v1" && c._aiSlots[0].DeckIndex==1, "Preset reset a saved AI deck");
+        c._aiSlotIdx=0; c.ToggleAiSlot();
+        Check(c.TeamSizeText()=="2v1 (Custom)", "Per-slot switch did not make custom teams");
+        c.ToggleAiSlot();
+        Check(c.TeamSizeText()=="1v1" && c._aiSlots[0].DeckIndex==1, "Toggle did not retain disabled deck choice");
+        c._aiSlotIdx=4; c.ToggleAiSlot();
+        Check(c.TeamSizeText()=="1v0 (Custom)", "Last opponent did not toggle");
+        bool rejected=false;
+        try { c.PrepareDecks(scenario,human); } catch(InvalidOperationException) { rejected=true; }
+        Check(rejected && c._battleAiDecks.Count==0 && c._battleDisabledAi.Count==0, "No-opponent battle was accepted or retained stale choices");
+        c.CycleTeamSize(1);
+        Check(c.TeamSizeText()=="1v1", "Custom-to-preset cycle incorrect");
+        var session=loader._game.GameSession;
+        foreach(var p in session.Players.Values) p.SlotStatus=LobbySlotStatus.OccupiedByBot;
+        session.CurrentPlayer.SlotStatus=LobbySlotStatus.Occupied;
+        c.PrepareDecks(scenario,human); c.BeginDeckLoad(loader);
+        Check(c._battleAiDecks.Count==1 && c._battleAiDecks.ContainsKey(5), "1v1 must keep only first Bravo AI");
+        Check(session.CurrentPlayer.SlotStatus==LobbySlotStatus.Occupied && session.Players[5].SlotStatus==LobbySlotStatus.OccupiedByBot, "Human or active enemy was locked");
+        var stock=Request(901,UnitCategoryType.Vehicles);
+        foreach(int id in new[] {3,10,11,12,6,13,14,15}) {
+            Check(session.Players[id].SlotStatus==LobbySlotStatus.Locked, "Disabled slot was not closed");
+            var wave=Wave(id,stock); wave.Units=new UnitObject(99);
+            for(int i=0;i<3;i++) {
+                var result=Activate(wave);
+                Check(result.Units.Count==0 && wave.Units.Count==0 && wave.Completed, "Disabled AI spawned units or retained stale output");
+            }
+        }
+        Check(Activate(Wave(5,stock)).Units.Count==1, "Enabled opponent lost its wave");
+        var humanWave=Wave(2,stock);
+        Check(ReferenceEquals(Activate(humanWave),humanWave.UnitInfo), "Human spawn was suppressed");
+        c._aiSlotIdx=0; c.ToggleAiSlot();
+        Check(Activate(Wave(3,stock)).Units.Count==0, "Live battle changed with setup state instead of snapshot");
+        c.StopDeckOverrides();
+        var inactive=Wave(3,stock);
+        Check(ReferenceEquals(Activate(inactive),inactive.UnitInfo), "Disposal left disabled-slot suppression active");
+        PreloadSharedPlayerDeck.IsMissionRestart=true; c.BeginDeckLoad(loader);
+        Check(Activate(Wave(3,stock)).Units.Count==0, "Restart lost disabled slot snapshot");
+        PreloadSharedPlayerDeck.IsMissionRestart=false;
+        ScenariosService.ActiveScenario=new ScenarioSource {Folder="other",Name=scenario.Name,MetaFile=scenario.MetaFile};
+        Check(ReferenceEquals(Activate(inactive),inactive.UnitInfo) && c._battleDisabledAi.Count==0, "Another map inherited disabled slots");
+        ScenariosService.ActiveScenario=scenario;
+        c.RefreshAiSlots();
+        Check(c.TeamSizeText()=="5v5" && c._aiSlots.TrueForAll(s=>s.Enabled), "New setup/map did not restore full teams");
         c.ClearBattleAiDecks();
     }
     public static string Run() {
@@ -387,6 +451,7 @@ $suffix = @'
         session.CurrentPlayer = session.Players[2];
 
         SpawnChecks(c,loader,scenario,human,armor,air);
+        TeamSizeChecks(c,loader,scenario,human);
         c.PrepareDecks(scenario, human);
         scenario.MetaFile.Type = ScenarioType.MultiplayerPVE;
         c.PrepareDecks(scenario, human);
@@ -420,7 +485,7 @@ $suffix = @'
         scenario.MetaFile.Teams = null;
         c.RefreshAiSlots();
         Check(c._aiSlots.Count == 0, "Missing teams retained slots");
-        return "PASS: " + passed + " deck selection, scripted AI spawn replacement, loadouts, callback counts, input restoration, and lifecycle checks.";
+        return "PASS: " + passed + " team sizes, disabled AI waves, deck selection, loadouts, callback counts, input restoration, and lifecycle checks.";
     }
 }}
 '@
@@ -434,8 +499,10 @@ if ($ExportHarness) {
         var custom = new Deck {Name="AI custom"};
         custom.Slots[UnitCategoryType.Vehicles] = new[] { new DeckSlotModel {UnitID=123, Category=UnitCategoryType.Vehicles} };
         c._decks.Add(custom);
-        c._aiSlots.Add(new AiSlot {PlayerUid=3, Name="AI", DeckIndex=0});
+        c._aiSlots.Add(new AiSlot {PlayerUid=3, Name="AI", DeckIndex=0, TeamSide=1});
+        c._aiSlots.Add(new AiSlot {PlayerUid=4, Name="Disabled", TeamSide=0, Enabled=false});
         var loader = new MissionLoader();
+        loader._game.GameSession.Players[4] = new Player {UID=4};
         loader._game.GameSession.CurrentPlayer = new Player {UID=2};
         loader._game.GameSession.Players[3] = new Player {UID=3};
         c.PrepareDecks(scenario,human);
@@ -444,7 +511,13 @@ if ($ExportHarness) {
         var node = Wave(3, Request(901,UnitCategoryType.Vehicles));
         var sharedInput = node.UnitInfo;
         node.OnActivated();
+        var closed = Wave(4, Request(901,UnitCategoryType.Vehicles));
+        var closedInput = closed.UnitInfo;
+        closed.OnActivated();
         return c._deckOverridesActive && c._battleAiDecks.Count==1
+            && loader._game.GameSession.Players[4].SlotStatus==LobbySlotStatus.Locked
+            && closed.Completed && closed.Units.Count==0 && closed.NativeRequest==null
+            && ReferenceEquals(closed.UnitInfo,closedInput)
             && node.NativeRequest.Units[0].UnitID==123
             && ReferenceEquals(node.UnitInfo,sharedInput);
     }

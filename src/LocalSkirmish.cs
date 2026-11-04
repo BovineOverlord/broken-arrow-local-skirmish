@@ -30,7 +30,7 @@ using Il2CppBrokenArrow.MissionEditor.Inspector;
 using Il2CppBrokenArrow.Shared.Ecs;
 using Il2CppNetworkCommon.Enums.Common;
 
-[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.6.3", "BovineOverlord")]
+[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.7.1", "BovineOverlord")]
 [assembly: MelonGame(null, null)]
 // Hooks are installed explicitly below so failures can block launching. Without this
 // opt-out, MelonLoader installs them again and the second load prefix clears the plan.
@@ -42,6 +42,8 @@ namespace BALocalSkirmish
     {
         public int PlayerUid;
         public string Name;
+        public int TeamSide;
+        public bool Enabled = true;
         public int DeckIndex = -1; // Same as player
     }
 
@@ -80,6 +82,7 @@ namespace BALocalSkirmish
         readonly List<AiSlot> _aiSlots = new List<AiSlot>();
         int _aiSlotIdx;
         readonly Dictionary<int, IDeckDataModel> _battleAiDecks = new Dictionary<int, IDeckDataModel>();
+        readonly HashSet<int> _battleDisabledAi = new HashSet<int>();
         readonly Dictionary<int, int> _aiWaveCounts = new Dictionary<int, int>();
         ScenarioSource _battleScenario;
         IDeckDataModel _battlePlayerDeck;
@@ -95,6 +98,7 @@ namespace BALocalSkirmish
         // UI
         GameObject _root;
         Text _mapLabel, _deckLabel, _aiPlayerLabel, _aiDeckLabel, _statusLabel, _diffLabel, _previewCaption;
+        Text _teamSizeLabel, _aiStateLabel;
         Image _previewImg;
         readonly List<Text> _optLabels = new List<Text>();
         Font _font;
@@ -114,7 +118,7 @@ namespace BALocalSkirmish
         public override void OnInitializeMelon()
         {
             Instance = this;
-            LoggerInstance.Msg("BA Local Skirmish v2.6.3 initializing (manual patch registration only)...");
+            LoggerInstance.Msg("BA Local Skirmish v2.7.1 initializing (manual patch registration only)...");
             Patch(typeof(CreateLobbyPatch));
             _aiDeckPatchReady = Patch(typeof(AiPlayerDeckPatch))
                 & Patch(typeof(DeckAssignmentPatch)) & Patch(typeof(EndBattleDeckPatch))
@@ -264,7 +268,7 @@ namespace BALocalSkirmish
                         if (!slot.IsBot || slot.BotId < 0 || !seen.Add(slot.BotId)) continue;
                         string name = string.IsNullOrEmpty(slot.PlayerName)
                             ? $"{team.TeamName} player {i + 1}" : slot.PlayerName;
-                        _aiSlots.Add(new AiSlot { PlayerUid = slot.BotId, Name = name });
+                        _aiSlots.Add(new AiSlot { PlayerUid = slot.BotId, Name = name, TeamSide = (int)team.TeamSide });
                     }
                 }
             }
@@ -277,6 +281,7 @@ namespace BALocalSkirmish
 
         void ClearBattleAiDecks()
         {
+            _battleDisabledAi.Clear();
             _battleAiDecks.Clear(); _battleScenario = null;
             _battlePlayerDeck = null;
             StopDeckOverrides();
@@ -303,6 +308,8 @@ namespace BALocalSkirmish
         void PrepareDecks(ScenarioSource scenario, IDeckDataModel playerDeck)
         {
             ClearBattleAiDecks();
+            if (TypeOf(scenario) == ScenarioType.Skirmish && !_aiSlots.Exists(s => s.TeamSide == 1 && s.Enabled))
+                throw new InvalidOperationException("Enable at least one enemy AI before starting.");
             // Keep the working human preload path. Scripted AI waves need their own
             // override because NodeSpawnMultiUnits deliberately bypasses player decks.
             PreloadSharedPlayerDeck.IsMissionRestart = false;
@@ -312,6 +319,7 @@ namespace BALocalSkirmish
             if (TypeOf(scenario) != ScenarioType.Skirmish) return;
             foreach (var slot in _aiSlots)
             {
+                if (!slot.Enabled) { _battleDisabledAi.Add(slot.PlayerUid); continue; }
                 if (slot.DeckIndex >= _decks.Count)
                     throw new InvalidOperationException("Choose an available deck for " + slot.Name + ".");
                 _battleAiDecks.Add(slot.PlayerUid, slot.DeckIndex < 0 ? playerDeck : _decks[slot.DeckIndex]);
@@ -338,6 +346,15 @@ namespace BALocalSkirmish
                 var human = session.CurrentPlayer;
                 if (human == null) throw new InvalidOperationException("Local player is unavailable; deck overrides skipped.");
                 _deckSession = session;
+                // Keep player objects for script references, but close disabled slots.
+                // Scripted spawns bypass slot status, so OverrideAiSpawn also suppresses them.
+                foreach (int uid in _battleDisabledAi)
+                {
+                    var player = session.GetPlayer(uid);
+                    if (uid == human.UID || player == null || !player.IsBot) continue;
+                    player.SlotStatus = LobbySlotStatus.Locked;
+                    MelonLogger.Msg($"[LocalSkirmish] AI slot disabled: UID {uid} ({player.PlayerName}).");
+                }
                 _deckOverridesActive = true;
                 _aiLoadPending = false;
                 _aiRestartAllowed = true;
@@ -392,9 +409,21 @@ namespace BALocalSkirmish
                 if (!MatchesBattleScenario()) { ClearBattleAiDecks(); return; }
                 var human = _deckSession.CurrentPlayer;
                 if (human == null) { ClearBattleAiDecks(); return; }
-                if (uid == human.UID || !_battleAiDecks.TryGetValue(uid, out deck)) return;
+                if (uid == human.UID) return;
                 var player = _deckSession.GetPlayer(uid);
                 if (player == null || !player.IsBot) return;
+                if (_battleDisabledAi.Contains(uid))
+                {
+                    node.UnitInfo = new MultiUnits { Units = new Il2CppReferenceArray<UnitModData>(0) };
+                    node.Units = new UnitObject(0);
+                    if (!_aiWaveCounts.ContainsKey(uid))
+                    {
+                        _aiWaveCounts[uid] = 1;
+                        MelonLogger.Msg($"[LocalSkirmish] Suppressing scripted waves for disabled AI UID {uid}.");
+                    }
+                    return; // Native empty-wave completion keeps the scenario graph moving.
+                }
+                if (!_battleAiDecks.TryGetValue(uid, out deck)) return;
                 var original = node.UnitInfo;
                 if (original == null || original.Units == null || original.Units.Length == 0) return;
 
@@ -584,6 +613,57 @@ namespace BALocalSkirmish
         }
 
         // ---------- UI ----------
+        // A non-null dynamic font can still have no usable glyphs or texture.
+        // Validate before creating any controls so a failed font cannot leave an
+        // unlabeled Start button on screen. Recheck cached fonts after scene loads.
+        static bool IsUiFontUsable(Font font)
+        {
+            if (font == null) return false;
+            const string probe = "Aa0?<>";
+            foreach (char c in probe) if (!font.HasCharacter(c)) return false;
+            font.RequestCharactersInTexture(probe, 16, FontStyle.Normal);
+            if (font.material == null || font.material.mainTexture == null) return false;
+            return font.GetCharacterInfo('A', out var glyph, 16, FontStyle.Normal)
+                && glyph.maxX > glyph.minX && glyph.maxY > glyph.minY;
+        }
+
+        bool TryUiFont(string source, Func<Font> load)
+        {
+            try
+            {
+                var candidate = load();
+                if (IsUiFontUsable(candidate))
+                {
+                    _font = candidate;
+                    MelonLogger.Msg("[LocalSkirmish] UI font: " + source);
+                    return true;
+                }
+                MelonLogger.Warning("[LocalSkirmish] UI font unavailable or missing glyphs: " + source);
+            }
+            catch (Exception e) { MelonLogger.Warning("[LocalSkirmish] UI font " + source + ": " + e.Message); }
+            return false;
+        }
+
+        bool EnsureUiFont()
+        {
+            try { if (IsUiFontUsable(_font)) return true; } catch { }
+            _font = null;
+            // Unity's bundled fonts do not depend on Windows font installation.
+            if (TryUiFont("built-in LegacyRuntime.ttf", () => Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"))) return true;
+            if (TryUiFont("built-in Arial.ttf", () => Resources.GetBuiltinResource<Font>("Arial.ttf"))) return true;
+            if (TryUiFont("Windows Arial", () => Font.CreateDynamicFontFromOSFont("Arial", 16))) return true;
+            if (TryUiFont("Windows Segoe UI", () => Font.CreateDynamicFontFromOSFont("Segoe UI", 16))) return true;
+            // Some builds strip built-in fonts but already have a usable UI font loaded.
+            try
+            {
+                foreach (var font in Resources.FindObjectsOfTypeAll<Font>())
+                    if (font != null && TryUiFont("loaded font " + font.name, () => font)) return true;
+            }
+            catch (Exception e) { MelonLogger.Warning("[LocalSkirmish] Loaded UI fonts: " + e.Message); }
+            MelonLogger.Error("[LocalSkirmish] Setup could not open: no usable UI font. See the UI font messages above in MelonLoader/Latest.log. Select Skirmish again to retry.");
+            return false;
+        }
+
         RectTransform RT(GameObject go) => go.GetComponent<RectTransform>();
         void Place(GameObject go, Transform parent, float x, float y, float w, float h)
         {
@@ -646,11 +726,7 @@ namespace BALocalSkirmish
         void BuildUI()
         {
             DestroyUI();
-            if (_font == null)
-            {
-                try { _font = Font.CreateDynamicFontFromOSFont("Arial", 16); } catch { }
-                if (_font == null) { try { _font = Font.CreateDynamicFontFromOSFont("Segoe UI", 16); } catch { } }
-            }
+            if (!EnsureUiFont()) return;
             _optLabels.Clear();
 
             _root = new GameObject("BASkirmishSetup");
@@ -664,7 +740,7 @@ namespace BALocalSkirmish
             const float rowH = 34f;
             const float headH = 52f;
             int optRows = Math.Min(_opts.Count, 6);
-            int rows = 2 + (_aiSlots.Count > 0 ? 2 : 0) + (_hasDiff ? 1 : 0) + optRows;
+            int rows = 2 + (_aiSlots.Count > 0 ? 4 : 0) + (_hasDiff ? 1 : 0) + optRows;
             float bodyH = rows * rowH;
             float h = headH + 24f + bodyH + 64f + 30f;   // header + pad + rows + buttons + status
             if (h < 380f) h = 380f;                       // room for preview
@@ -704,7 +780,9 @@ namespace BALocalSkirmish
             Row("Player deck", CLabel, "-", () => CycleDeck(-1), () => CycleDeck(1), t => _deckLabel = t);
             if (_aiSlots.Count > 0)
             {
+                Row("Team size", CLabel, TeamSizeText(), () => CycleTeamSize(-1), () => CycleTeamSize(1), t => _teamSizeLabel = t);
                 Row("AI player", CLabel, "-", () => CycleAiPlayer(-1), () => CycleAiPlayer(1), t => _aiPlayerLabel = t);
+                Row("AI slot", CLabel, "-", ToggleAiSlot, ToggleAiSlot, t => _aiStateLabel = t);
                 Row("AI deck", CLabel, AiDeckText(), () => CycleAiDeck(-1), () => CycleAiDeck(1), t => _aiDeckLabel = t);
             }
             if (_hasDiff)
@@ -739,6 +817,7 @@ namespace BALocalSkirmish
         {
             if (_root != null) { try { UnityEngine.Object.Destroy(_root); } catch { } _root = null; }
             _mapLabel = _deckLabel = _aiPlayerLabel = _aiDeckLabel = _statusLabel = _diffLabel = _previewCaption = null; _previewImg = null; _optLabels.Clear();
+            _teamSizeLabel = _aiStateLabel = null;
         }
 
         void UpdateLabels()
@@ -747,7 +826,9 @@ namespace BALocalSkirmish
             if (_previewCaption != null) _previewCaption.text = _maps.Count > 0 ? _mapNames[_mapIdx] : "";
             if (_deckLabel != null) _deckLabel.text = _decks.Count > 0 ? $"{_deckIdx + 1}/{_decks.Count}  {_deckNames[_deckIdx]}" : "(no valid decks)";
             if (_aiPlayerLabel != null) _aiPlayerLabel.text = _aiSlots.Count > 0
-                ? $"{_aiSlotIdx + 1}/{_aiSlots.Count}  {_aiSlots[_aiSlotIdx].Name}" : "(no AI players)";
+                ? $"{_aiSlotIdx + 1}/{_aiSlots.Count}  {(_aiSlots[_aiSlotIdx].TeamSide == 0 ? "Ally" : "Enemy")}: {_aiSlots[_aiSlotIdx].Name}" : "(no AI players)";
+            if (_teamSizeLabel != null) _teamSizeLabel.text = TeamSizeText();
+            if (_aiStateLabel != null) _aiStateLabel.text = _aiSlots.Count > 0 && _aiSlots[_aiSlotIdx].Enabled ? "Enabled" : "Disabled";
             if (_aiDeckLabel != null) _aiDeckLabel.text = AiDeckText();
             if (_diffLabel != null) _diffLabel.text = _diffNames[Math.Max(0, Math.Min(3, _diff))];
             for (int i = 0; i < _optLabels.Count && i < _opts.Count; i++)
@@ -755,8 +836,7 @@ namespace BALocalSkirmish
             if (_statusLabel != null)
             {
                 string extra = _opts.Count > 0 ? $"{_opts.Count} map option(s)." : "This map has no extra options.";
-                int customCount = _aiSlots.FindAll(s => s.DeckIndex >= 0).Count;
-                string hint = IsSkirmishMap() ? $"AI decks saved per player ({customCount}/{_aiSlots.Count} custom)." : "Set difficulty & deck, then Start.";
+                string hint = IsSkirmishMap() ? $"{TeamSizeText()}. Team size includes you. AI slot toggles individual players." : "Set difficulty & deck, then Start.";
                 _statusLabel.text = $"Map {_mapIdx + 1}/{_maps.Count}.  {extra}  {hint}";
             }
         }
@@ -767,7 +847,7 @@ namespace BALocalSkirmish
             if (_root != null) return;
             ClearBattleAiDecks();
             BuildMapList(); _mapIdx = 0; RefreshDecks(); RefreshOptions(); BuildUI();
-            MelonLogger.Msg($"[LocalSkirmish] Setup opened ({_maps.Count} maps).");
+            if (_root != null) MelonLogger.Msg($"[LocalSkirmish] Setup opened ({_maps.Count} maps).");
         }
         void CloseSetup() { DestroyUI(); }
         void CycleMap(int dir)
@@ -792,6 +872,35 @@ namespace BALocalSkirmish
             if (_aiSlots.Count == 0) return;
             int count = _aiSlots.Count;
             _aiSlotIdx = ((_aiSlotIdx + dir) % count + count) % count;
+            UpdateLabels();
+        }
+        string TeamSizeText()
+        {
+            int allies = 1 + _aiSlots.FindAll(s => s.TeamSide == 0 && s.Enabled).Count;
+            int enemies = _aiSlots.FindAll(s => s.TeamSide == 1 && s.Enabled).Count;
+            return $"{allies}v{enemies}" + (allies == enemies ? "" : " (Custom)");
+        }
+        void CycleTeamSize(int dir)
+        {
+            if (!IsSkirmishMap()) return;
+            int max = Math.Min(1 + _aiSlots.FindAll(s => s.TeamSide == 0).Count,
+                _aiSlots.FindAll(s => s.TeamSide == 1).Count);
+            if (max < 1) return;
+            int allies = 1 + _aiSlots.FindAll(s => s.TeamSide == 0 && s.Enabled).Count;
+            int enemies = _aiSlots.FindAll(s => s.TeamSide == 1 && s.Enabled).Count;
+            int size = allies == enemies ? ((allies - 1 + dir) % max + max) % max + 1 : (dir < 0 ? max : 1);
+            int alpha = 1, bravo = 0; // Human occupies the first Alpha slot.
+            foreach (var slot in _aiSlots)
+            {
+                if (slot.TeamSide == 0) slot.Enabled = ++alpha <= size;
+                else if (slot.TeamSide == 1) slot.Enabled = ++bravo <= size;
+            }
+            UpdateLabels();
+        }
+        void ToggleAiSlot()
+        {
+            if (!IsSkirmishMap() || _aiSlotIdx < 0 || _aiSlotIdx >= _aiSlots.Count) return;
+            _aiSlots[_aiSlotIdx].Enabled = !_aiSlots[_aiSlotIdx].Enabled;
             UpdateLabels();
         }
         void CycleDiff(int dir)
@@ -835,7 +944,7 @@ namespace BALocalSkirmish
                 PendingOptions.Clear();
                 foreach (var kv in _optVals) PendingOptions[kv.Key] = kv.Value;
 
-                MelonLogger.Msg($"[LocalSkirmish] Launching '{_mapNames[_mapIdx]}' player deck '{_deckNames[_deckIdx]}', {_battleAiDecks.Count} individual AI deck(s) with {PendingOptions.Count} option(s).");
+                MelonLogger.Msg($"[LocalSkirmish] Launching '{_mapNames[_mapIdx]}' player deck '{_deckNames[_deckIdx]}', {_battleAiDecks.Count} active AI, {_battleDisabledAi.Count} disabled AI with {PendingOptions.Count} option(s).");
                 DestroyUI();
                 st.ChangeScene(scenario);
                 _appliedLogged = false;

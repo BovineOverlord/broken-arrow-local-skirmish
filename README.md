@@ -33,19 +33,32 @@ Play button, which runs EasyAntiCheat and blocks mods), then click **Skirmish**.
 
 1. Launch modded (the "Broken Arrow (Modded)" shortcut).
 2. In the main menu, click **Skirmish**. A **Local AI Skirmish** setup panel opens.
-3. Choose your **map**, **deck**, **difficulty**, and any map-specific options (income, time limit,
-   day/night, map size), then **Start Battle**.
+3. Choose your **map** and **Player deck**.
+4. On dedicated skirmish maps, use **Team size** to select **1v1**, **2v2**, **3v3**, **4v4**, or **5v5**.
+   Team sizes include you: **1v1 means you against one enemy AI**, with no AI allies.
+5. Choose difficulty and map options, then **Start Battle**.
 
 On dedicated skirmish maps, choose an **AI player**, then choose that player's **AI deck**. Repeat for
 each AI ally or opponent you want to customize. Switching between AI players keeps their individual
-choices; the status line shows how many have custom decks. Your **Player deck** stays separate.
+choices. Use **AI slot** to switch the selected ally or enemy between **Enabled** and **Disabled**.
+This also supports uneven teams such as **1v3**. At least one enemy AI must remain enabled before
+starting. Disabled slots retain their deck choices if you re-enable them. Your **Player deck** stays separate.
 
 Each AI defaults to **Same as player**. Use the deck arrows to choose from the available decks, including
 your saved custom decks. Create or edit custom decks in the game's deck builder before opening setup.
 The human slot is excluded from the AI player list. The inspected built-in maps have nine AI slots.
 
-Changing the map or reopening setup resets every AI choice to **Same as player**. These controls are only
+Changing the map or reopening setup enables all AI slots again and resets their decks to **Same as player**. These controls are only
 shown for dedicated skirmish maps; PvE scenarios and campaign missions keep their existing deck setup.
+
+v2.7.1 fixes a font-loading failure path that could leave the setup panel visible without text. It
+tries Unity's bundled fonts, Windows fonts, and already-loaded fonts, checks that they can produce
+glyphs, and logs the selected font. If all candidates fail, setup stays closed and logs the reason
+instead of displaying unlabeled controls. Select Skirmish again to retry. Font diagnostics are in
+`MelonLoader/Latest.log` under `[LocalSkirmish] UI font`.
+
+v2.7.0 adds team-size presets and individual AI slot controls. Earlier versions always kept all nine
+AI slots active, so there was no 1v1 setting to find. The default remains 5v5 on built-in maps.
 
 v2.6.3 fixes duplicate hook registration in the mod. MelonLoader's automatic registration and the
 mod's manual registration were both running. The second load callback cleared the selected AI decks
@@ -91,6 +104,11 @@ battle to play in, so if you want custom stats, install both.)
   marked `(skirmish)` and use the game's separate `ScenarioType.Skirmish` type; the built-in `*_Skirmish`
   scenarios already define bot slots. Plain multiplayer **PvP** (`*_network`) scenarios remain excluded.
   Map availability depends on your installed game version and content.
+- **Reduced teams.** Disabled bots are marked as closed and their scripted unit waves are suppressed.
+  Scenario player records remain for script references, so closed slots may still appear in some game
+  displays. Map size, objectives, and scripted economy are controlled by the map's options and are not
+  automatically rebalanced for smaller teams. Workshop maps using other spawn methods or preplaced
+  units may need additional support.
 - Difficulty and the map's options are honoured. Your first valid deck for the map is preselected, and you
   can change it in the panel.
 

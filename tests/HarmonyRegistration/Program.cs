@@ -62,7 +62,7 @@ static class Program
             Check(Harmony.GetPatchInfo(spawn).Prefixes.Count == 1
                 && Harmony.GetPatchInfo(spawn).Postfixes.Count == 1, "Spawn hooks must be installed exactly once.");
             Check(Checks.RegisteredLoadSurvives(), "Selected AI roster did not survive load and reach the spawned request.");
-            Console.WriteLine("PASS: compiled opt-out, single hook registration, live Harmony dispatch, AI plan survival, custom spawn, and input restoration.");
+            Console.WriteLine("PASS: compiled opt-out, single hook registration, live Harmony dispatch, AI plan survival, custom spawn, disabled-slot suppression, and input restoration.");
             return 0;
         }
         finally { harmony.UnpatchSelf(); }
