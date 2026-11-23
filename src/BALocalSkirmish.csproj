@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Compile Include="LocalSkirmish.cs" />
+    <Compile Include="AirReinforcements.cs" />
   </ItemGroup>
 
   <!-- These assemblies are generated the first time you launch the game with
@@ -30,6 +31,9 @@
     <Reference Include="Il2CppSystem"><HintPath>$(IL2)\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppBrokenArrow"><HintPath>$(IL2)\Il2CppBrokenArrow.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppNetworkCommon"><HintPath>$(IL2)\Il2CppNetworkCommon.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppDefaultEcs"><HintPath>$(IL2)\Il2CppDefaultEcs.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppUniTask"><HintPath>$(IL2)\Il2CppUniTask.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(IL2)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(IL2)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(IL2)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(IL2)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>

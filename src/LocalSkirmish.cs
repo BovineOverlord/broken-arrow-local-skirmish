@@ -5,6 +5,8 @@ using MelonLoader;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
+using Il2CppTMPro;
+using Text = Il2CppTMPro.TextMeshProUGUI;
 using UnityEngine.Events;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -30,7 +32,7 @@ using Il2CppBrokenArrow.MissionEditor.Inspector;
 using Il2CppBrokenArrow.Shared.Ecs;
 using Il2CppNetworkCommon.Enums.Common;
 
-[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.7.1", "BovineOverlord")]
+[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.7.2", "BovineOverlord")]
 [assembly: MelonGame(null, null)]
 // Hooks are installed explicitly below so failures can block launching. Without this
 // opt-out, MelonLoader installs them again and the second load prefix clears the plan.
@@ -87,6 +89,7 @@ namespace BALocalSkirmish
         ScenarioSource _battleScenario;
         IDeckDataModel _battlePlayerDeck;
         GameSessionContext _deckSession;
+        internal readonly AirReinforcements Air = new AirReinforcements();
         bool _deckOverridesActive;
         bool _aiLoadPending, _aiRestartAllowed, _aiDeckPatchReady;
         readonly List<OptDef> _opts = new List<OptDef>();
@@ -101,7 +104,7 @@ namespace BALocalSkirmish
         Text _teamSizeLabel, _aiStateLabel;
         Image _previewImg;
         readonly List<Text> _optLabels = new List<Text>();
-        Font _font;
+        TMP_FontAsset _font;
 
         // palette
         static readonly Color CDim = new Color(0f, 0f, 0f, 0.6f);
@@ -118,7 +121,7 @@ namespace BALocalSkirmish
         public override void OnInitializeMelon()
         {
             Instance = this;
-            LoggerInstance.Msg("BA Local Skirmish v2.7.1 initializing (manual patch registration only)...");
+            LoggerInstance.Msg("BA Local Skirmish v2.7.2 initializing (manual patch registration only)...");
             Patch(typeof(CreateLobbyPatch));
             _aiDeckPatchReady = Patch(typeof(AiPlayerDeckPatch))
                 & Patch(typeof(DeckAssignmentPatch)) & Patch(typeof(EndBattleDeckPatch))
@@ -142,6 +145,7 @@ namespace BALocalSkirmish
 
         public override void OnUpdate()
         {
+            Air.Update();
             if (_applyFrames <= 0) return;
             _applyFrames--;
             if (PendingOptions.Count == 0) { _applyFrames = 0; return; }
@@ -294,6 +298,7 @@ namespace BALocalSkirmish
                 MelonLogger.Msg("[LocalSkirmish] Deck and AI spawn overrides detached from the local battle.");
             _deckOverridesActive = false; _deckSession = null;
             _aiWaveCounts.Clear();
+            Air.Reset();
         }
 
         bool MatchesBattleScenario()
@@ -346,6 +351,7 @@ namespace BALocalSkirmish
                 var human = session.CurrentPlayer;
                 if (human == null) throw new InvalidOperationException("Local player is unavailable; deck overrides skipped.");
                 _deckSession = session;
+                Air.Bind(loader._game);
                 // Keep player objects for script references, but close disabled slots.
                 // Scripted spawns bypass slot status, so OverrideAiSpawn also suppresses them.
                 foreach (int uid in _battleDisabledAi)
@@ -440,6 +446,7 @@ namespace BALocalSkirmish
                 foreach (var requested in original.Units)
                     ReplaceSpawnUnit(requested, slots, database, replacements);
                 node.UnitInfo = new MultiUnits { Units = new Il2CppReferenceArray<UnitModData>(replacements.ToArray()) };
+                Air.ObserveWave(uid, slots, replacements);
                 // Native empty-input handling completes the node immediately. Clear the
                 // previous activation's output so it cannot send old units down the graph.
                 if (replacements.Count == 0) node.Units = new UnitObject(0);
@@ -524,7 +531,7 @@ namespace BALocalSkirmish
             return selected;
         }
 
-        static UnitModData MakeSpawnUnit(int id, UnitCategoryType category, int skin,
+        internal static UnitModData MakeSpawnUnit(int id, UnitCategoryType category, int skin,
             Il2CppSystem.Collections.Generic.List<DeckModData> mods)
         {
             var unit = new UnitModData
@@ -613,55 +620,14 @@ namespace BALocalSkirmish
         }
 
         // ---------- UI ----------
-        // A non-null dynamic font can still have no usable glyphs or texture.
-        // Validate before creating any controls so a failed font cannot leave an
-        // unlabeled Start button on screen. Recheck cached fonts after scene loads.
-        static bool IsUiFontUsable(Font font)
+        // Reuse the native menu font, including its existing atlas and fallbacks.
+        TMP_FontAsset MenuFont()
         {
-            if (font == null) return false;
-            const string probe = "Aa0?<>";
-            foreach (char c in probe) if (!font.HasCharacter(c)) return false;
-            font.RequestCharactersInTexture(probe, 16, FontStyle.Normal);
-            if (font.material == null || font.material.mainTexture == null) return false;
-            return font.GetCharacterInfo('A', out var glyph, 16, FontStyle.Normal)
-                && glyph.maxX > glyph.minX && glyph.maxY > glyph.minY;
-        }
-
-        bool TryUiFont(string source, Func<Font> load)
-        {
-            try
-            {
-                var candidate = load();
-                if (IsUiFontUsable(candidate))
-                {
-                    _font = candidate;
-                    MelonLogger.Msg("[LocalSkirmish] UI font: " + source);
-                    return true;
-                }
-                MelonLogger.Warning("[LocalSkirmish] UI font unavailable or missing glyphs: " + source);
-            }
-            catch (Exception e) { MelonLogger.Warning("[LocalSkirmish] UI font " + source + ": " + e.Message); }
-            return false;
-        }
-
-        bool EnsureUiFont()
-        {
-            try { if (IsUiFontUsable(_font)) return true; } catch { }
-            _font = null;
-            // Unity's bundled fonts do not depend on Windows font installation.
-            if (TryUiFont("built-in LegacyRuntime.ttf", () => Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"))) return true;
-            if (TryUiFont("built-in Arial.ttf", () => Resources.GetBuiltinResource<Font>("Arial.ttf"))) return true;
-            if (TryUiFont("Windows Arial", () => Font.CreateDynamicFontFromOSFont("Arial", 16))) return true;
-            if (TryUiFont("Windows Segoe UI", () => Font.CreateDynamicFontFromOSFont("Segoe UI", 16))) return true;
-            // Some builds strip built-in fonts but already have a usable UI font loaded.
-            try
-            {
-                foreach (var font in Resources.FindObjectsOfTypeAll<Font>())
-                    if (font != null && TryUiFont("loaded font " + font.name, () => font)) return true;
-            }
-            catch (Exception e) { MelonLogger.Warning("[LocalSkirmish] Loaded UI fonts: " + e.Message); }
-            MelonLogger.Error("[LocalSkirmish] Setup could not open: no usable UI font. See the UI font messages above in MelonLoader/Latest.log. Select Skirmish again to retry.");
-            return false;
+            if (_font != null) return _font;
+            foreach (var label in Resources.FindObjectsOfTypeAll<Text>())
+                if (label.isActiveAndEnabled && label.font != null && label.textInfo != null
+                    && label.textInfo.characterCount > 0) return label.font;
+            return TMP_Settings.defaultFontAsset;
         }
 
         RectTransform RT(GameObject go) => go.GetComponent<RectTransform>();
@@ -676,8 +642,15 @@ namespace BALocalSkirmish
         Text MakeLabel(Transform p, float x, float y, float w, float h, string s, int size, TextAnchor a, Color? c = null)
         {
             var go = new GameObject("L"); var t = go.AddComponent<Text>(); Place(go, p, x, y, w, h);
-            t.font = _font; t.fontSize = size; t.alignment = a; t.color = c ?? Color.white; t.text = s;
-            t.horizontalOverflow = HorizontalWrapMode.Overflow; t.verticalOverflow = VerticalWrapMode.Overflow;
+            if (_font != null) t.font = _font;
+            t.fontSize = size;
+            t.alignment = a == TextAnchor.MiddleLeft ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.Center;
+            t.color = c ?? Color.white;
+            t.richText = false;
+            t.raycastTarget = false;
+            t.text = s;
+            t.enableWordWrapping = false;
+            t.overflowMode = TextOverflowModes.Overflow;
             return t;
         }
         Image MakeImage(Transform p, float x, float y, float w, float h, Color col)
@@ -726,7 +699,7 @@ namespace BALocalSkirmish
         void BuildUI()
         {
             DestroyUI();
-            if (!EnsureUiFont()) return;
+            _font = MenuFont();
             _optLabels.Clear();
 
             _root = new GameObject("BASkirmishSetup");
@@ -769,8 +742,8 @@ namespace BALocalSkirmish
                 MakeLabel(pt, labX, y, 170f, 26f, name, 15, TextAnchor.MiddleLeft, nameCol);
                 MakeButton(pt, ltX, y, 30f, 26f, "<", dec);
                 var vl = MakeLabel(pt, valX + 117.5f, y, 235f, 26f, val, 15, TextAnchor.MiddleLeft, CVal);
-                vl.horizontalOverflow = HorizontalWrapMode.Wrap;
-                vl.resizeTextForBestFit = true; vl.resizeTextMinSize = 10; vl.resizeTextMaxSize = 15;
+                vl.enableWordWrapping = true;
+                vl.enableAutoSizing = true; vl.fontSizeMin = 10; vl.fontSizeMax = 15;
                 MakeButton(pt, rtX, y, 30f, 26f, ">", inc);
                 keep?.Invoke(vl);
                 y -= rowH;

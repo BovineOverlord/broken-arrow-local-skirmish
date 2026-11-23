@@ -32,7 +32,7 @@ $methods = @(
     'internal void OverrideAiSpawn('
     'static void ReplaceSpawnUnit('
     'static DeckSlotModel PickSpawnSlot('
-    'static UnitModData MakeSpawnUnit('
+    'internal static UnitModData MakeSpawnUnit('
     'void CycleAiDeck('
     'void CycleAiPlayer('
     'string TeamSizeText('
@@ -142,13 +142,13 @@ class GameSessionContext {
     public readonly Dictionary<int, Player> Players = new Dictionary<int, Player>();
     public Player GetPlayer(int uid) { return Players.TryGetValue(uid, out var p) ? p : null; }
 }
-class Game { public GameSessionContext GameSession = new GameSessionContext(); }
+class Game { public float GameTime = 0; public GameSessionContext GameSession = new GameSessionContext(); }
 class MissionLoader {
     public Game _game = new Game();
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public void LoadPlayersDeck() {}
 }
-static class MelonLogger { public static void Error(string message) {} public static void Msg(string message) {} }
+static class MelonLogger { public static void Warning(string message) {} public static void Error(string message) {} public static void Msg(string message) {} }
 '@
 $prefix += Get-MethodSource 'class AiSlot'
 $prefix += (Get-MethodSource 'static class AiSpawnPatch').Replace('static void Prefix(', 'public static void Prefix(').Replace('static void Postfix(', 'public static void Postfix(').Replace('Core.Instance', 'Checks.Active')
@@ -159,6 +159,21 @@ public class Checks {
     readonly List<string> _deckNames = new List<string>();
     readonly List<AiSlot> _aiSlots = new List<AiSlot>();
     readonly Dictionary<int, IDeckDataModel> _battleAiDecks = new Dictionary<int, IDeckDataModel>();
+    // The fixture omits the Unity spawn observer that reads nextPoll.
+    #pragma warning disable CS0414
+    struct Vector3 {}
+    class Entity { public bool IsAlive {get;set;} }
+    static class UnitRole { public const int TransportPlane=2000, HeavyTransportHelicopter=2001; }
+'@
+$airSource = Get-Content (Join-Path $PSScriptRoot '../src/AirReinforcements.cs') -Raw
+$airStart = $airSource.IndexOf('internal sealed class AirReinforcements')
+$airEnd = $airSource.IndexOf('        void Dispatch(', $airStart)
+$prefix += $airSource.Substring($airStart, $airEnd - $airStart).Replace('IGameController', 'Game')
+$prefix += @'
+        public readonly List<int> ids = new List<int>();
+        void Dispatch(int uid, DeckSlotModel slot) { requestNumber++; ids.Add(slot.UnitID); lastType[uid] = slot.Category; }
+    }
+    readonly AirReinforcements Air = new AirReinforcements();
     readonly HashSet<int> _battleDisabledAi = new HashSet<int>();
     readonly Dictionary<int, int> _aiWaveCounts = new Dictionary<int, int>();
     static readonly Random _rng = new Random(123);
@@ -336,6 +351,22 @@ $suffix = @'
     }
     public static string Run() {
         passed = 0;
+        var schedule = new AirReinforcements();
+        var clock = new Game();
+        schedule.Bind(clock);
+        var plane = new DeckSlotModel {UnitID=8,Category=UnitCategoryType.Aircrafts};
+        var gunship = new DeckSlotModel {UnitID=9,Category=UnitCategoryType.Helicopters};
+        var both = new List<DeckSlotModel>{plane,gunship};
+        var groundWave = new List<UnitModData>();
+        schedule.ObserveWave(3,new List<DeckSlotModel>{plane},groundWave);
+        schedule.ObserveWave(3,both,groundWave);
+        Check(schedule.ids.Count==1 && schedule.ids[0]==8,"Planes-only deck lost its air support or duplicated a sortie");
+        schedule.ObserveWave(5,both,new List<UnitModData>{Request(19,UnitCategoryType.Aircrafts)});
+        Check(schedule.ids.Count==2 && schedule.ids[1]==9,"Native plane request suppressed a gunship");
+        clock.GameTime=180;
+        schedule.ObserveWave(3,both,groundWave);
+        Check(schedule.ids.Count==3 && schedule.ids[2]==9,"Mixed deck did not rotate air categories");
+
         var human = new Deck { Name = "Player custom deck" };
         var armor = new Deck { Name = "Armor" };
         var air = new Deck { Name = "Airborne" };

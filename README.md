@@ -51,11 +51,14 @@ The human slot is excluded from the AI player list. The inspected built-in maps 
 Changing the map or reopening setup enables all AI slots again and resets their decks to **Same as player**. These controls are only
 shown for dedicated skirmish maps; PvE scenarios and campaign missions keep their existing deck setup.
 
-v2.7.1 fixes a font-loading failure path that could leave the setup panel visible without text. It
-tries Unity's bundled fonts, Windows fonts, and already-loaded fonts, checks that they can produce
-glyphs, and logs the selected font. If all candidates fail, setup stays closed and logs the reason
-instead of displaying unlabeled controls. Select Skirmish again to retry. Font diagnostics are in
-`MelonLoader/Latest.log` under `[LocalSkirmish] UI font`.
+v2.7.2 uses the game's TextMeshPro menu font for all setup controls. This restores the panel on
+systems where v2.7.1 logged "no usable UI font" and returned to the menu.
+
+An enabled bot with combat aircraft in its assigned deck can now send air support during a
+reinforcement wave, including when its deck has only planes. It uses a friendly air entrance and
+flies toward an objective. Each bot waits at least three minutes of battle time between support
+requests. A scripted combat air wave postpones supplemental support in its own category. Bots with both planes and helicopters
+alternate when eligible, and keep at most one supplemental unit of each category alive at once.
 
 v2.7.0 adds team-size presets and individual AI slot controls. Earlier versions always kept all nine
 AI slots active, so there was no 1v1 setting to find. The default remains 5v5 on built-in maps.

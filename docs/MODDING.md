@@ -193,19 +193,12 @@ Before publishing, test in game:
 
 The build, managed fixtures, and map inspection do not replace in-game acceptance testing.
 
-## Panel font fallback (v2.7.1)
+## Setup text and air reinforcements (v2.7.2)
 
-`EnsureUiFont` runs before any panel objects are created. It validates the cached font on each rebuild,
-then tries built-in `LegacyRuntime.ttf`, built-in `Arial.ttf`, Windows Arial, Windows Segoe UI, and loaded
-fonts. Candidates must provide representative label glyphs, a material with a texture, and a nonempty
-generated glyph. Missing resources, exceptions, and unusable fonts are logged. Complete failure leaves
-setup closed and allows a later click to retry, instead of creating unlabeled interactive controls.
+Setup labels use TextMeshPro and reuse a font from an active game label or TextMeshPro's default.
+Open Skirmish from the main menu, cycle maps, and check the labels, arrows, and Start Battle button.
 
-Run `pwsh -NoProfile -File tests/Test-UiFonts.ps1`. It extracts the production font methods and checks
-fallback selection, null resources, thrown exceptions, absent glyphs, empty glyph geometry, missing
-materials/textures, stale cached fonts, retries, and the panel creation guard. It uses managed stand-ins,
-so it cannot establish that Unity renders correctly on the reporting player's system.
-
-In game, open setup, cycle maps, close and reopen it, then return from a battle and reopen it again.
-Check all labels and button captions and verify the log identifies the chosen font. The reported
-machine should repeat this check before treating the original rendering report as resolved.
+To check air support, give an ally and an opponent decks containing only aircraft and launch
+Airbase. Repeat with attack helicopters. Check the aircraft owner and unit ID in the match log
+under `AI air unit spawned`. Disabled bots should produce no reinforcements. Support requires a
+friendly entrance for the selected aircraft type and a neutral or enemy objective.
