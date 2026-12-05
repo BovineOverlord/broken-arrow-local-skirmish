@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <AssemblyName>BALocalSkirmish</AssemblyName>
+    <Version>2.8.0-unofficial</Version>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -18,6 +19,7 @@
   <ItemGroup>
     <Compile Include="LocalSkirmish.cs" />
     <Compile Include="AirReinforcements.cs" />
+    <Compile Include="GameCompatibility.cs" />
   </ItemGroup>
 
   <!-- These assemblies are generated the first time you launch the game with
@@ -30,6 +32,8 @@
     <Reference Include="Il2Cppmscorlib"><HintPath>$(IL2)\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppSystem"><HintPath>$(IL2)\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppBrokenArrow"><HintPath>$(IL2)\Il2CppBrokenArrow.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(IL2)\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppVContainer"><HintPath>$(IL2)\Il2CppVContainer.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppNetworkCommon"><HintPath>$(IL2)\Il2CppNetworkCommon.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppDefaultEcs"><HintPath>$(IL2)\Il2CppDefaultEcs.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppUniTask"><HintPath>$(IL2)\Il2CppUniTask.dll</HintPath><Private>false</Private></Reference>
