@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using MelonLoader;
-using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
 using Il2CppTMPro;
@@ -10,18 +9,12 @@ using Text = Il2CppTMPro.TextMeshProUGUI;
 using UnityEngine.Events;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Il2CppBrokenArrow.Client.Ecs.GNetwork.Services.Lobby;               // NetworkLobbyService
-using Il2CppBrokenArrow.Client.Ecs.UI;                                    // ISceneTransition
-using Il2CppBrokenArrow.Client.Ecs.Utils;                                // SceneLoadManager
 using Il2CppBrokenArrow.MissionEditor.MissionResolver;                    // ScenarioSource, ScenariosService, ScenarioType
 using Il2CppBrokenArrow.MissionEditor.Storage;                           // ScenarioMetaFile, ScenarioPublicOption
-using Il2CppBrokenArrow.Shared.Ecs.Services;                             // Session
-using Il2CppBrokenArrow.Client.Ecs.Decks;                                // DeckService
 using Il2CppBrokenArrow.Client.Ecs.Decks.Models;                         // IDeckDataModel
 using Il2CppBrokenArrow.Client.Ecs.Decks_v2;                             // PreloadSharedPlayerDeck
-using Il2CppBrokenArrow.Client.Ecs.Campaign;                             // CampaignService
 using Il2CppBrokenArrow.Shared.Ecs.Enums;                                // DifficultyLevel
-using Il2CppNetworkCommon.Enums;                                          // LobbyType
+using Il2CppNetworkCommon.Enums;
 using Il2CppBrokenArrow.MissionEditor;                                  // MissionLoader
 using Il2CppBrokenArrow.Client.Ecs.Configs;                             // GameSessionContext
 using Il2CppBrokenArrow.Client.Ecs.Controllers;                         // GameController
@@ -31,8 +24,10 @@ using Il2CppBrokenArrow.Shared.Ecs.MissionEditor;
 using Il2CppBrokenArrow.MissionEditor.Inspector;
 using Il2CppBrokenArrow.Shared.Ecs;
 using Il2CppNetworkCommon.Enums.Common;
+using Il2CppBrokenArrow.MapLoadingServices;
+using Il2CppMapLoadingServices.MapLoader;
 
-[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.7.2", "BovineOverlord")]
+[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", BALocalSkirmish.GameCompatibility.Version, "BovineOverlord")]
 [assembly: MelonGame(null, null)]
 // Hooks are installed explicitly below so failures can block launching. Without this
 // opt-out, MelonLoader installs them again and the second load prefix clears the plan.
@@ -61,18 +56,16 @@ namespace BALocalSkirmish
         public int Min, Max, Step, Default;
     }
 
-    // v2.2: Skirmish setup panel with map + deck + the scenario's own game options (income, time
-    // limit, day/night, map size, ...). Options are injected into SceneLoadManager.ScenarioPublicOptions
-    // at load time so the local battle honours them.
     public class Core : MelonMod
     {
         public static Core Instance;
         static readonly System.Random _rng = new System.Random();
 
-        // Options the user chose for the pending launch (uid -> value).
-        public static readonly Dictionary<int, int> PendingOptions = new Dictionary<int, int>();
-        int _applyFrames;
-        bool _appliedLogged;
+        GameCompatibility _services;
+        readonly Dictionary<int, int> _pendingOptions = new Dictionary<int, int>();
+        ScenarioSource _optionScenario;
+        ScenarioSource _loadedScenario;
+        bool _mapOptionsReady;
 
         // scenario/deck/option state
         readonly List<ScenarioSource> _maps = new List<ScenarioSource>();
@@ -86,11 +79,12 @@ namespace BALocalSkirmish
         readonly Dictionary<int, IDeckDataModel> _battleAiDecks = new Dictionary<int, IDeckDataModel>();
         readonly HashSet<int> _battleDisabledAi = new HashSet<int>();
         readonly Dictionary<int, int> _aiWaveCounts = new Dictionary<int, int>();
+        readonly HashSet<int> _reportedWaveErrors = new HashSet<int>();
         ScenarioSource _battleScenario;
         IDeckDataModel _battlePlayerDeck;
         GameSessionContext _deckSession;
         internal readonly AirReinforcements Air = new AirReinforcements();
-        bool _deckOverridesActive;
+        internal bool _deckOverridesActive;
         bool _aiLoadPending, _aiRestartAllowed, _aiDeckPatchReady;
         readonly List<OptDef> _opts = new List<OptDef>();
         readonly Dictionary<int, int> _optVals = new Dictionary<int, int>();
@@ -121,44 +115,50 @@ namespace BALocalSkirmish
         public override void OnInitializeMelon()
         {
             Instance = this;
-            LoggerInstance.Msg("BA Local Skirmish v2.7.2 initializing (manual patch registration only)...");
-            Patch(typeof(CreateLobbyPatch));
-            _aiDeckPatchReady = Patch(typeof(AiPlayerDeckPatch))
-                & Patch(typeof(DeckAssignmentPatch)) & Patch(typeof(EndBattleDeckPatch))
-                & Patch(typeof(AiSpawnPatch));
+            LoggerInstance.Msg($"BA Local Skirmish v{GameCompatibility.Version} initializing (manual patch registration only)...");
+            _aiDeckPatchReady = GameCompatibility.Register(this, out _mapOptionsReady);
         }
 
-        // Push the chosen game options into the live SceneLoadManager options dict.
-        static bool ApplyOptionsOnce()
+        internal void ApplyMapOptions(MapRuntimeContext context, MapLoadRequest request)
         {
             try
             {
-                var slm = ISceneLoadManager.Instance;
-                if (slm == null) return false;
-                var dict = slm.ScenarioPublicOptions;
-                if (dict == null) return false;
-                foreach (var kv in PendingOptions) { try { dict[kv.Key] = kv.Value; } catch { } }
-                return true;
+                bool localGameplay = GameCompatibility.IsOffline && request?.Mode == MapRuntimeMode.Gameplay;
+                if (_battleScenario != null)
+                {
+                    if (!localGameplay || !SameScenario(request.Scenario, _battleScenario))
+                        ClearBattleAiDecks();
+                    // In 1.3.0.1 the Results restart can start the transition before
+                    // Dispose without setting PreloadSharedPlayerDeck.IsMissionRestart.
+                    else if (_aiRestartAllowed && _deckOverridesActive)
+                        _aiLoadPending = true;
+                }
+                if (_optionScenario == null) return;
+                if (!localGameplay || !SameScenario(request.Scenario, _optionScenario))
+                {
+                    _optionScenario = null;
+                    _pendingOptions.Clear();
+                    return;
+                }
+
+                foreach (var option in _pendingOptions)
+                    context.SetScenarioPublicOption(option.Key, option.Value);
+                MelonLogger.Msg($"[LocalSkirmish] Applied {_pendingOptions.Count} game option(s) to '{_optionScenario.Name}': "
+                    + string.Join(", ", _pendingOptions));
             }
-            catch { return false; }
+            catch (Exception e)
+            {
+                _optionScenario = null;
+                _pendingOptions.Clear();
+                MelonLogger.Error("[LocalSkirmish] Map options could not be applied: " + e);
+            }
         }
 
         public override void OnUpdate()
         {
-            Air.Update();
-            if (_applyFrames <= 0) return;
-            _applyFrames--;
-            if (PendingOptions.Count == 0) { _applyFrames = 0; return; }
-            if (ApplyOptionsOnce() && !_appliedLogged)
-            {
-                _appliedLogged = true;
-                MelonLogger.Msg($"[LocalSkirmish] Applied {PendingOptions.Count} game option(s) to the load.");
-            }
-        }
-        bool Patch(Type t)
-        {
-            try { HarmonyInstance.CreateClassProcessor(t).Patch(); LoggerInstance.Msg("Patched " + t.Name); return true; }
-            catch (Exception e) { LoggerInstance.Error("Patch failed for " + t.Name + ": " + e); return false; }
+            if (Air.IsDisabled) return;
+            try { Air.Update(); }
+            catch (Exception e) { Air.Disable(e); }
         }
 
         // ---------- data ----------
@@ -166,10 +166,6 @@ namespace BALocalSkirmish
         { try { var m = s.MetaFile; if (m != null) return m.Type; } catch { } return ScenarioType.MultiplayerPVP; }
         static string NameOf(ScenarioSource s)
         { try { return s.MetaFile != null ? s.MetaFile.ScenarioName : "?"; } catch { return "?"; } }
-        static ScenariosService ScenariosSvc()
-        { try { ScenariosService s = null; Session.TryGetService<ScenariosService>(out s, false); return s; } catch { return null; } }
-        static DeckService DecksSvc()
-        { try { DeckService s = null; Session.TryGetService<DeckService>(out s, false); return s; } catch { return null; } }
 
         // Make a loc-key readable: "ui_lobby_Income_title" -> "Income"
         static string Clean(string s)
@@ -188,8 +184,7 @@ namespace BALocalSkirmish
         void BuildMapList()
         {
             _maps.Clear(); _mapNames.Clear();
-            var svc = ScenariosSvc();
-            if (svc == null) return;
+            var svc = _services.Scenarios;
             var skirmish = new List<ScenarioSource>();
             var pve = new List<ScenarioSource>(); var solo = new List<ScenarioSource>();
             try
@@ -198,7 +193,7 @@ namespace BALocalSkirmish
                 for (int i = 0; i < n; i++)
                 {
                     ScenarioSource s = null; try { s = list[i]; } catch { continue; }
-                    if (s == null) continue;
+                    if (s == null || !_services.CanPlayScenario(s)) continue;
                     var t = TypeOf(s);
                     // Dedicated skirmish scenarios have their own type and bot slots.
                     // Do not confuse them with MultiplayerPVP (*_network) scenarios.
@@ -218,11 +213,13 @@ namespace BALocalSkirmish
             _decks.Clear(); _deckNames.Clear(); _deckIdx = 0;
             RefreshAiSlots();
             if (_mapIdx < 0 || _mapIdx >= _maps.Count) return;
-            var ds = DecksSvc(); if (ds == null) return;
             try
             {
-                var arr = ds.GetAvailableDecksForScenario(_maps[_mapIdx], 0);
-                int n = arr != null ? arr.Count : 0;
+                var scenario = _maps[_mapIdx];
+                var database = _services.Databases.GetScenarioDataBase(scenario);
+                if (database == null) throw new InvalidOperationException("Scenario database unavailable.");
+                var arr = _services.Decks.GetAvailableDecksForScenario(scenario, database, 0);
+                int n = arr != null ? arr.Length : 0;
                 for (int i = 0; i < n; i++)
                 {
                     IDeckDataModel d = null; try { d = arr[i]; } catch { continue; }
@@ -296,18 +293,23 @@ namespace BALocalSkirmish
         {
             if (_deckOverridesActive)
                 MelonLogger.Msg("[LocalSkirmish] Deck and AI spawn overrides detached from the local battle.");
-            _deckOverridesActive = false; _deckSession = null;
+            _deckOverridesActive = false; _deckSession = null; _loadedScenario = null;
             _aiWaveCounts.Clear();
+            _reportedWaveErrors.Clear();
             Air.Reset();
         }
 
         bool MatchesBattleScenario()
         {
-            var active = ScenariosService.ActiveScenario;
-            return active != null && _battleScenario != null
-                && TypeOf(active) == ScenarioType.Skirmish
-                && string.Equals(active.Folder, _battleScenario.Folder, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(active.Name, _battleScenario.Name, StringComparison.Ordinal);
+            return GameCompatibility.IsOffline && TypeOf(_loadedScenario) == ScenarioType.Skirmish
+                && SameScenario(_loadedScenario, _battleScenario);
+        }
+
+        static bool SameScenario(ScenarioSource source, ScenarioSource expected)
+        {
+            return source != null && expected != null
+                && string.Equals(source.Folder, expected.Folder, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(source.Name, expected.Name, StringComparison.Ordinal);
         }
 
         void PrepareDecks(ScenarioSource scenario, IDeckDataModel playerDeck)
@@ -334,12 +336,13 @@ namespace BALocalSkirmish
             _aiLoadPending = true;
         }
 
-        internal void BeginDeckLoad(MissionLoader loader)
+        internal void BeginDeckLoad(MissionLoader loader, ScenarioDataHandler scenarioHandler)
         {
             StopDeckOverrides();
             if (_battlePlayerDeck == null) return;
             try
             {
+                _loadedScenario = scenarioHandler?.LoadSource;
                 if (!MatchesBattleScenario() || (!_aiLoadPending && !(_aiRestartAllowed && PreloadSharedPlayerDeck.IsMissionRestart)))
                 {
                     MelonLogger.Msg($"[LocalSkirmish] Deck plan discarded: matching scenario={MatchesBattleScenario()}, "
@@ -347,11 +350,11 @@ namespace BALocalSkirmish
                     ClearBattleAiDecks(); return;
                 }
 
-                var session = loader._game.GameSession;
-                var human = session.CurrentPlayer;
+                var session = loader._gameSession;
+                var human = session?.CurrentPlayer;
                 if (human == null) throw new InvalidOperationException("Local player is unavailable; deck overrides skipped.");
                 _deckSession = session;
-                Air.Bind(loader._game);
+                Air.Bind(session);
                 // Keep player objects for script references, but close disabled slots.
                 // Scripted spawns bypass slot status, so OverrideAiSpawn also suppresses them.
                 foreach (int uid in _battleDisabledAi)
@@ -407,12 +410,15 @@ namespace BALocalSkirmish
         // shared input is restored by the postfix, without changing any scenario pool.
         internal void OverrideAiSpawn(NodeSpawnMultiUnits node)
         {
-            if (!_deckOverridesActive || node == null || node.PlayerOwner == null) return;
-            int uid = node.PlayerOwner.DataUID;
+            if (!_deckOverridesActive || node == null) return;
+            int uid = -1;
             IDeckDataModel deck = null;
             try
             {
                 if (!MatchesBattleScenario()) { ClearBattleAiDecks(); return; }
+                var owner = node.PlayerOwner;
+                if (owner == null) return;
+                uid = owner.DataUID;
                 var human = _deckSession.CurrentPlayer;
                 if (human == null) { ClearBattleAiDecks(); return; }
                 if (uid == human.UID) return;
@@ -440,13 +446,16 @@ namespace BALocalSkirmish
                             foreach (var slot in pair.Value)
                                 if (slot != null && slot.IsValid && slot.Count > 0) slots.Add(slot);
 
-                DataBaseService database = null;
-                Session.TryGetService<DataBaseService>(out database, false);
+                var database = DataBaseService._instance;
                 var replacements = new List<UnitModData>();
                 foreach (var requested in original.Units)
                     ReplaceSpawnUnit(requested, slots, database, replacements);
                 node.UnitInfo = new MultiUnits { Units = new Il2CppReferenceArray<UnitModData>(replacements.ToArray()) };
-                Air.ObserveWave(uid, slots, replacements);
+                if (!Air.IsDisabled)
+                {
+                    try { Air.ObserveWave(uid, slots, replacements); }
+                    catch (Exception e) { Air.Disable(e); }
+                }
                 // Native empty-input handling completes the node immediately. Clear the
                 // previous activation's output so it cannot send old units down the graph.
                 if (replacements.Count == 0) node.Units = new UnitObject(0);
@@ -474,7 +483,8 @@ namespace BALocalSkirmish
                     node.UnitInfo = new MultiUnits { Units = new Il2CppReferenceArray<UnitModData>(0) };
                     node.Units = new UnitObject(0);
                 }
-                MelonLogger.Error($"[LocalSkirmish] AI spawn UID {uid}: {e}");
+                if (_reportedWaveErrors.Add(uid))
+                    MelonLogger.Error($"[LocalSkirmish] AI spawn UID {uid}: {e}");
             }
         }
 
@@ -678,10 +688,23 @@ namespace BALocalSkirmish
                     string folder = null; try { folder = s.Folder; } catch { }
                     if (!string.IsNullOrEmpty(folder)) path = Path.Combine(folder, "preview.png");
                 }
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    // Built-in skirmishes can ship without a separate preview file.
+                    var cards = GameConfig.Instance?.MapCardsConfig?.Data;
+                    if (cards != null)
+                        foreach (var card in cards)
+                            if (card != null && card.IncludedInCurrentBuild && card.SceneName == s.MetaFile?.SceneName)
+                                return card.MapPreview != null ? card.MapPreview : card.Image;
+                    return null;
+                }
                 byte[] bytes = File.ReadAllBytes(path);
                 var tex = new Texture2D(2, 2);
-                ImageConversion.LoadImage(tex, (Il2CppStructArray<byte>)bytes);
+                if (!ImageConversion.LoadImage(tex, (Il2CppStructArray<byte>)bytes))
+                {
+                    UnityEngine.Object.Destroy(tex);
+                    return null;
+                }
                 return Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f));
             }
             catch (Exception e) { MelonLogger.Warning("[LocalSkirmish] preview load: " + e.Message); return null; }
@@ -815,12 +838,14 @@ namespace BALocalSkirmish
         }
 
         // ---------- actions ----------
-        public void OpenSetup()
+        internal bool OpenSetup(GameCompatibility services)
         {
-            if (_root != null) return;
+            if (_root != null) return true;
+            _services = services;
             ClearBattleAiDecks();
             BuildMapList(); _mapIdx = 0; RefreshDecks(); RefreshOptions(); BuildUI();
             if (_root != null) MelonLogger.Msg($"[LocalSkirmish] Setup opened ({_maps.Count} maps).");
+            return _root != null;
         }
         void CloseSetup() { DestroyUI(); }
         void CycleMap(int dir)
@@ -888,99 +913,76 @@ namespace BALocalSkirmish
         {
             try
             {
+                if (!_services.CanLaunch) throw new InvalidOperationException("Skirmish requires the game's offline mode.");
                 if (_mapIdx < 0 || _mapIdx >= _maps.Count) { if (_statusLabel != null) _statusLabel.text = "Pick a map."; return; }
                 if (_deckIdx < 0 || _deckIdx >= _decks.Count) { if (_statusLabel != null) _statusLabel.text = "This map has no valid deck for you."; return; }
                 var scenario = _maps[_mapIdx];
                 var deck = _decks[_deckIdx];
+                if (!_services.CanPlayScenario(scenario)) throw new InvalidOperationException("The game requires additional content for this scenario.");
                 if (IsSkirmishMap() && !_aiDeckPatchReady)
                 {
                     if (_statusLabel != null) _statusLabel.text = "Skirmish deck support could not load. Check the MelonLoader log.";
                     return;
                 }
-                var st = ISceneTransition.Instance;
-                if (st == null) { if (_statusLabel != null) _statusLabel.text = "Scene transition unavailable."; return; }
+                var mapLoader = _services.MapLoader;
+                if (mapLoader == null || mapLoader.IsBusy) throw new InvalidOperationException("The game is already loading a map or the map loader is unavailable.");
+                if (_hasDiff && _services.Campaign == null) throw new InvalidOperationException("The game's difficulty service is unavailable.");
+                if (_optVals.Count > 0 && !_mapOptionsReady) throw new InvalidOperationException("Map option support could not load. Check the MelonLoader log.");
                 PrepareDecks(scenario, deck);
 
                 // difficulty (scenario scripts read CampaignService.Difficulty)
                 if (_hasDiff)
                 {
-                    try
-                    {
-                        CampaignService cs = null; Session.TryGetService<CampaignService>(out cs, false);
-                        if (cs != null) { cs.Difficulty = (DifficultyLevel)_diff; MelonLogger.Msg($"[LocalSkirmish] Difficulty = {_diffNames[_diff]}."); }
-                        else MelonLogger.Warning("[LocalSkirmish] CampaignService not available; difficulty not set.");
-                    }
-                    catch (Exception e) { MelonLogger.Error("[LocalSkirmish] set difficulty: " + e.Message); }
+                    _services.Campaign.Difficulty = (DifficultyLevel)_diff;
+                    MelonLogger.Msg($"[LocalSkirmish] Difficulty = {_diffNames[_diff]}.");
                 }
 
-                // hand our option choices to the applier (runs after ChangeScene sets up the load)
-                PendingOptions.Clear();
-                foreach (var kv in _optVals) PendingOptions[kv.Key] = kv.Value;
+                _pendingOptions.Clear();
+                foreach (var kv in _optVals) _pendingOptions[kv.Key] = kv.Value;
+                _optionScenario = _pendingOptions.Count == 0 ? null : scenario;
 
-                MelonLogger.Msg($"[LocalSkirmish] Launching '{_mapNames[_mapIdx]}' player deck '{_deckNames[_deckIdx]}', {_battleAiDecks.Count} active AI, {_battleDisabledAi.Count} disabled AI with {PendingOptions.Count} option(s).");
+                MelonLogger.Msg($"[LocalSkirmish] Launching '{_mapNames[_mapIdx]}' player deck '{_deckNames[_deckIdx]}', {_battleAiDecks.Count} active AI, {_battleDisabledAi.Count} disabled AI with {_pendingOptions.Count} option(s).");
+                mapLoader.LoadMap(scenario);
                 DestroyUI();
-                st.ChangeScene(scenario);
-                _appliedLogged = false;
-                _applyFrames = 300;      // keep pushing options in until the battle load consumes them
-                ApplyOptionsOnce();      // and try immediately
             }
             catch (Exception e)
             {
                 ClearBattleAiDecks();
+                _optionScenario = null;
+                _pendingOptions.Clear();
                 if (_statusLabel != null) _statusLabel.text = e.Message;
                 MelonLogger.Error("[LocalSkirmish] StartBattle: " + e);
             }
         }
     }
 
-    [HarmonyPatch(typeof(MissionLoader), nameof(MissionLoader.LoadPlayersDeck))]
     static class AiPlayerDeckPatch
     {
-        static void Prefix(MissionLoader __instance) { Core.Instance?.BeginDeckLoad(__instance); }
+        static void Prefix(MissionLoader __instance, ScenarioDataHandler __0) { Core.Instance?.BeginDeckLoad(__instance, __0); }
     }
 
-    [HarmonyPatch(typeof(SharedPlayerDeck), nameof(SharedPlayerDeck.SetDeck))]
     static class DeckAssignmentPatch
     {
-        static void Prefix(int playerUID, ref IDeckDataModel inputDeck)
-        { Core.Instance?.OverrideDeckAssignment(playerUID, ref inputDeck); }
+        static void Prefix(int __0, ref IDeckDataModel __1)
+        { Core.Instance?.OverrideDeckAssignment(__0, ref __1); }
     }
 
-    [HarmonyPatch(typeof(GameController), nameof(GameController.Dispose))]
     static class EndBattleDeckPatch
     {
         static void Prefix() { Core.Instance?.StopDeckOverrides(); }
     }
 
-    [HarmonyPatch(typeof(NodeSpawnMultiUnits), nameof(NodeSpawnMultiUnits.OnActivated))]
     static class AiSpawnPatch
     {
         static void Prefix(NodeSpawnMultiUnits __instance, out MultiUnits __state)
         {
+            __state = null;
+            if (Core.Instance == null || !Core.Instance._deckOverridesActive) return;
             __state = __instance.UnitInfo;
-            Core.Instance?.OverrideAiSpawn(__instance);
+            Core.Instance.OverrideAiSpawn(__instance);
         }
 
         static void Postfix(NodeSpawnMultiUnits __instance, MultiUnits __state)
-        { __instance.UnitInfo = __state; }
-    }
-
-    [HarmonyPatch(typeof(NetworkLobbyService), nameof(NetworkLobbyService.CreateLobby))]
-    static class CreateLobbyPatch
-    {
-        static bool Prefix(LobbyType lobbyType, ScenarioSource initScenario, bool isPrivateLobby)
-        {
-            try
-            {
-                if (lobbyType == LobbyType.Skirmish)
-                {
-                    MelonLogger.Msg("[LocalSkirmish] Skirmish clicked -> opening setup panel.");
-                    Core.Instance?.OpenSetup();
-                    return false;
-                }
-            }
-            catch (Exception e) { MelonLogger.Error("[LocalSkirmish] Prefix error: " + e); }
-            return true;
-        }
+        { if (__state != null) __instance.UnitInfo = __state; }
     }
 }

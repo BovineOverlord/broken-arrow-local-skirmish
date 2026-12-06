@@ -10,29 +10,20 @@ lobby, no anti-cheat, no network required.
 
 ---
 
-## Install (the easy way)
+## Install
 
-1. Click the green **Code** button above and choose **Download ZIP**, then unzip it anywhere.
-2. Double-click **`install.bat`**.
+`2.8.0-unofficial` targets Broken Arrow 1.3.0.1 with MelonLoader 0.7.3.
+See the [compatibility report](docs/COMPATIBILITY.md) for the offline test results.
 
-The installer finds your Broken Arrow install, **downloads and installs MelonLoader v0.7.3 for you** if it
-isn't already there, copies the mod into `Mods\`, writes `steam_appid.txt` + a Steam-aware launcher, and adds
-a **"Broken Arrow (Modded)"** desktop shortcut.
-
-**Make sure Steam is running and signed in**, then launch the game with that desktop shortcut (not the Steam
-Play button, which runs EasyAntiCheat and blocks mods), then click **Skirmish**.
-
-> **Steam must be running.** The shortcut starts the game with anti-cheat off but still with a Steam context.
-> Without it (e.g. Steam closed, or launching the raw exe on a fresh install) the game hangs at the
-> "Loading Hangar" screen. The launcher makes sure Steam is up first.
->
-> The first modded launch is slower because MelonLoader sets itself up once. A black MelonLoader console
-> window opening alongside the game is normal.
+1. Build the Release DLL using the [modding guide](docs/MODDING.md).
+2. Close Broken Arrow and run `install.bat`. The installer uses `src\bin\Release\BALocalSkirmish.dll`
+   and saves any previous DLL under the game folder’s `LocalSkirmishBackups` directory.
+3. Set Steam to **Offline Mode**, click **Play** in the Library, and select **Anti-Cheat Disabled**.
 
 ## How to use
 
-1. Launch modded (the "Broken Arrow (Modded)" shortcut).
-2. In the main menu, click **Skirmish**. A **Local AI Skirmish** setup panel opens.
+1. Launch the game using the Steam offline option described above.
+2. In the main menu, open **Play → Skirmish**. A **Local AI Skirmish** setup panel opens.
 3. Choose your **map** and **Player deck**.
 4. On dedicated skirmish maps, use **Team size** to select **1v1**, **2v2**, **3v3**, **4v4**, or **5v5**.
    Team sizes include you: **1v1 means you against one enemy AI**, with no AI allies.
@@ -85,7 +76,7 @@ There is a report that individually selected AI decks still produce the human pl
 
 If you see this problem:
 
-1. Use the latest repository download, select clearly different decks for yourself and at least two AI players, and start a battle.
+1. Use the mod build for your game version, select clearly different decks for yourself and at least two AI players, and start a battle.
 2. After observing the problem, close the game and double-click **`collect-diagnostics.bat`** in the extracted download. Do this before launching the game again, because the next launch replaces the log.
 3. Open the new folder under `diagnostics`. Review and share `summary.txt`, `Latest.log`, and `deck-and-spawn-trace.txt` with your report. Include the map, AI player names and selected decks, and what units actually appeared. An unknown map does not prevent collecting the report.
 
@@ -115,10 +106,10 @@ battle to play in, so if you want custom stats, install both.)
 - Difficulty and the map's options are honoured. Your first valid deck for the map is preselected, and you
   can change it in the panel.
 
-## Uninstall
+## Uninstall or roll back
 
-Delete `Mods\BALocalSkirmish.dll`. To remove the loader entirely, delete `version.dll` and the
-`MelonLoader\` folder from the game directory.
+Close the game and move `Mods\BALocalSkirmish.dll` out of `Mods`. To restore a previous version, copy
+its backed-up DLL from `LocalSkirmishBackups` into `Mods`.
 
 ## Build it yourself / extend it
 

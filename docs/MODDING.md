@@ -5,23 +5,22 @@ source, in case you want to compile your own copy.
 
 ## Building from source
 
-Prerequisites:
-
-- Windows, with the game installed.
-- .NET SDK 6.0 or newer (`dotnet --version` to check): https://dotnet.microsoft.com/download
-- MelonLoader installed in the game folder, and the game launched once modded. Running `install.bat` from
-  the repo root installs MelonLoader for you, and the first modded launch produces the assemblies the
-  project builds against.
-
-Build:
+Use Windows with the .NET SDK 6.0 or newer and an installation of Broken Arrow 1.3.0.1 with
+MelonLoader 0.7.3 and its generated IL2CPP assemblies. Launch the game using Steam Offline Mode and
+the **Anti-Cheat Disabled** option once to generate the assemblies if needed.
 
 ```powershell
-dotnet build -c Release src\BALocalSkirmish.csproj -p:GameDir="D:\Games\Broken Arrow"
+$game = 'D:\Games\Broken Arrow'
+dotnet build -c Release .\src\BALocalSkirmish.csproj "-p:GameDir=$game"
+.\install.bat -GameDir $game
 ```
 
-Point `-p:GameDir` at your own install, or edit the default `<GameDir>` line in `src\BALocalSkirmish.csproj`.
-The output `BALocalSkirmish.dll` lands in `src\bin\Release\`. Copy it into the game's `Mods\` folder, or
-overwrite `dist\BALocalSkirmish.dll` and re-run `install.bat`.
+The installer reads `src\bin\Release\BALocalSkirmish.dll` by default. Pass `-ModDll` with a compatible
+DLL path to install a build from a different location. Close the game before installing. A replaced
+mod DLL is backed up in `LocalSkirmishBackups` in the game folder.
+
+The [compatibility report](COMPATIBILITY.md) records the changed APIs, the tested game build, and the
+remaining in-game checks.
 
 ## Skirmish map regression checks
 
@@ -63,9 +62,9 @@ selected model when the deck API is used, but it cannot control the scripted AI 
 
 ### Register hooks once
 
-The mod manually calls `HarmonyInstance.CreateClassProcessor(...).Patch()` so it can check failures
-before allowing launch. MelonLoader 0.7.3 also runs `MelonBase.HarmonyInit`, registering every annotated
-patch class automatically unless the assembly has `[assembly: HarmonyDontPatchAll]`.
+The mod resolves the exact IL2CPP target signatures and registers the patches explicitly with Harmony.
+The assembly uses `[assembly: HarmonyDontPatchAll]` to prevent MelonLoader from running a second
+registration pass.
 
 v2.6.2 lacked that attribute. The user log shows a duplicate lobby prefix and a successful battle bind
 with no AI spawn replacement logs. Reproducing both registration passes with the installed Harmony

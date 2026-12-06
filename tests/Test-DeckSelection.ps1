@@ -26,6 +26,8 @@ $methods = @(
     'void ClearBattleAiDecks('
     'void PrepareDecks('
     'bool MatchesBattleScenario('
+    'static bool SameScenario('
+    'internal void ApplyMapOptions('
     'internal void StopDeckOverrides('
     'internal void BeginDeckLoad('
     'internal void OverrideDeckAssignment('
@@ -102,24 +104,37 @@ class NodeSpawnMultiUnits {
     public void FinishAsync() { Completed=NativeRequest.TotalUnitsCount==ExpectedCallbacks; }
 }
 class DataBaseService {
+    public static DataBaseService _instance = new DataBaseService();
     public Dictionary<int, UnitData> Units = new Dictionary<int, UnitData>();
     public UnitData GetUnitById(int id, bool copy) { return Units.TryGetValue(id,out var u)?u:null; }
 }
-class Session {
-    public static DataBaseService Database = new DataBaseService();
-    public static void TryGetService<T>(out T service, bool unused) where T:class { service=Database as T; }
+class GameCompatibility {
+    public static bool IsOffline = true;
+    public static DeckService DeckCatalog;
+    public DeckService Decks => DeckCatalog;
+    public DatabaseResolver Databases = new DatabaseResolver();
 }
 class Meta { public ScenarioType Type; public List<Team> Teams = new List<Team>(); }
 class Team { public int TeamSide; public string TeamName; public List<Slot> Slots = new List<Slot>(); }
 class Slot { public bool IsBot = true; public int BotId; public string PlayerName; }
 class ScenarioSource { public Meta MetaFile; public string Folder, Name; }
 class ScenariosService { public static ScenarioSource ActiveScenario; }
+enum MapRuntimeMode { None, Gameplay, MissionEditor }
+class MapLoadRequest { public ScenarioSource Scenario; public MapRuntimeMode Mode; }
+class MapRuntimeContext {
+    public readonly Dictionary<int,int> Options = new Dictionary<int,int>();
+    public void SetScenarioPublicOption(int key, int value) { Options[key] = value; }
+}
+class DatabaseResolver {
+    public DataBaseService GetScenarioDataBase(ScenarioSource scenario) { return DataBaseService._instance; }
+}
+class ScenarioDataHandler { public ScenarioSource LoadSource; }
 class DeckService {
     public List<IDeckDataModel> Available;
     public bool Fail;
-    public List<IDeckDataModel> GetAvailableDecksForScenario(ScenarioSource s, int slot) {
+    public IDeckDataModel[] GetAvailableDecksForScenario(ScenarioSource s, DataBaseService database, int slot) {
         if (Fail) throw new Exception("Simulated deck load failure");
-        return Available;
+        return Available.ToArray();
     }
 }
 static class PreloadSharedPlayerDeck {
@@ -142,11 +157,11 @@ class GameSessionContext {
     public readonly Dictionary<int, Player> Players = new Dictionary<int, Player>();
     public Player GetPlayer(int uid) { return Players.TryGetValue(uid, out var p) ? p : null; }
 }
-class Game { public float GameTime = 0; public GameSessionContext GameSession = new GameSessionContext(); }
+class Game { public float GameTime = 0; }
 class MissionLoader {
-    public Game _game = new Game();
+    public GameSessionContext _gameSession = new GameSessionContext();
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    public void LoadPlayersDeck() {}
+    public void LoadPlayersDeck(ScenarioDataHandler scenarioHandler) {}
 }
 static class MelonLogger { public static void Warning(string message) {} public static void Error(string message) {} public static void Msg(string message) {} }
 '@
@@ -159,7 +174,7 @@ public class Checks {
     readonly List<string> _deckNames = new List<string>();
     readonly List<AiSlot> _aiSlots = new List<AiSlot>();
     readonly Dictionary<int, IDeckDataModel> _battleAiDecks = new Dictionary<int, IDeckDataModel>();
-    // The fixture omits the Unity spawn observer that reads nextPoll.
+    // The fixture replaces native gameplay binding and asynchronous spawn dispatch.
     #pragma warning disable CS0414
     struct Vector3 {}
     class Entity { public bool IsAlive {get;set;} }
@@ -168,24 +183,30 @@ public class Checks {
 $airSource = Get-Content (Join-Path $PSScriptRoot '../src/AirReinforcements.cs') -Raw
 $airStart = $airSource.IndexOf('internal sealed class AirReinforcements')
 $airEnd = $airSource.IndexOf('        void Dispatch(', $airStart)
-$prefix += $airSource.Substring($airStart, $airEnd - $airStart).Replace('IGameController', 'Game')
+$prefix += $airSource.Substring($airStart, $airEnd - $airStart).Replace('GameController', 'Game').Replace('ScenarioSpawnService', 'object').Replace('EntitiesHelper', 'object')
 $prefix += @'
+        public Game Clock = new Game();
+        bool EnsureServices() { game = Clock; return true; }
+        internal void Disable(Exception error) { disabled = true; }
         public readonly List<int> ids = new List<int>();
         void Dispatch(int uid, DeckSlotModel slot) { requestNumber++; ids.Add(slot.UnitID); lastType[uid] = slot.Category; }
     }
     readonly AirReinforcements Air = new AirReinforcements();
     readonly HashSet<int> _battleDisabledAi = new HashSet<int>();
     readonly Dictionary<int, int> _aiWaveCounts = new Dictionary<int, int>();
+    readonly HashSet<int> _reportedWaveErrors = new HashSet<int>();
+    readonly Dictionary<int,int> _pendingOptions = new Dictionary<int,int>();
+    ScenarioSource _optionScenario, _loadedScenario;
     static readonly Random _rng = new Random(123);
     internal static Checks Active;
     ScenarioSource _battleScenario;
     IDeckDataModel _battlePlayerDeck;
     GameSessionContext _deckSession;
-    bool _deckOverridesActive;
+    internal bool _deckOverridesActive;
     bool _aiLoadPending, _aiRestartAllowed;
     int _mapIdx, _deckIdx, _aiSlotIdx;
-    static DeckService service;
-    static DeckService DecksSvc() { return service; }
+    readonly GameCompatibility _services = new GameCompatibility();
+    static DeckService service { get => GameCompatibility.DeckCatalog; set => GameCompatibility.DeckCatalog = value; }
     void UpdateLabels() {}
 '@
 $suffix = @'
@@ -234,7 +255,7 @@ $suffix = @'
         var stock=Request(901,UnitCategoryType.Vehicles);
         var source=Wave(3,stock);
         Check(ReferenceEquals(Activate(source),source.UnitInfo), "Inactive hook modified a wave");
-        c.PrepareDecks(scenario,human); c.BeginDeckLoad(loader);
+        c.PrepareDecks(scenario,human); c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         var a=Activate(source);
         Check(a.Units.Count==1 && a.Units[0].UnitID==101, "Scripted wave bypassed selected AI deck");
         Check(a.Units[0].SkinId==7 && a.Units[0].Items[0].OptionID==2, "Selected skin/upgrades lost");
@@ -244,10 +265,10 @@ $suffix = @'
         Check(ReferenceEquals(Activate(playerWave),playerWave.UnitInfo), "Human scripted unit changed");
         var unknownWave=Wave(999,stock);
         Check(ReferenceEquals(Activate(unknownWave),unknownWave.UnitInfo), "Unknown owner changed");
-        loader._game.GameSession.Players[5].IsBot=false;
+        loader._gameSession.Players[5].IsBot=false;
         var nonbot=Wave(5,stock);
         Check(ReferenceEquals(Activate(nonbot),nonbot.UnitInfo), "Non-bot wave changed");
-        loader._game.GameSession.Players[5].IsBot=true;
+        loader._gameSession.Players[5].IsBot=true;
         var loaded=Request(902,UnitCategoryType.Vehicles);
         loaded.Cargo.Slots.Add(Request(903,UnitCategoryType.Infantry));
         loaded.Cargo.Slots.Add(Request(904,UnitCategoryType.Infantry));
@@ -278,14 +299,15 @@ $suffix = @'
         var wrongRole=new DeckSlotModel { UnitID=104, Category=UnitCategoryType.Vehicles, Data=new UnitData {Type=4,Role=12} };
         var wrongType=new DeckSlotModel { UnitID=105, Category=UnitCategoryType.Vehicles, Data=new UnitData {Type=2,Role=11} };
         armor.Slots[UnitCategoryType.Vehicles]=new[] {wrongRole,wrongType,ground};
-        Session.Database.Units[901]=new UnitData {Type=4,Role=11};
+        DataBaseService._instance.Units[901]=new UnitData {Type=4,Role=11};
         for(int i=0;i<60;i++) Check(Activate(Wave(3,stock)).Units[0].UnitID==101, "Role/type preference or later wave enforcement failed");
         c.StopDeckOverrides();
         Check(c._aiWaveCounts.Count==0 && ReferenceEquals(Activate(source),source.UnitInfo), "Dispose retained spawn override");
-        PreloadSharedPlayerDeck.IsMissionRestart=true; c.BeginDeckLoad(loader);
+        PreloadSharedPlayerDeck.IsMissionRestart=true; c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(Activate(source).Units[0].UnitID==101, "Restart lost spawn roster");
         PreloadSharedPlayerDeck.IsMissionRestart=false;
         ScenariosService.ActiveScenario=new ScenarioSource { Folder="elsewhere",Name="Other",MetaFile=scenario.MetaFile };
+        c.ApplyMapOptions(new MapRuntimeContext(), new MapLoadRequest { Scenario = ScenariosService.ActiveScenario });
         Check(ReferenceEquals(Activate(source),source.UnitInfo) && !c._deckOverridesActive, "Other map inherited spawn override");
         ScenariosService.ActiveScenario=scenario;
         c.ClearBattleAiDecks();
@@ -316,10 +338,10 @@ $suffix = @'
         Check(rejected && c._battleAiDecks.Count==0 && c._battleDisabledAi.Count==0, "No-opponent battle was accepted or retained stale choices");
         c.CycleTeamSize(1);
         Check(c.TeamSizeText()=="1v1", "Custom-to-preset cycle incorrect");
-        var session=loader._game.GameSession;
+        var session=loader._gameSession;
         foreach(var p in session.Players.Values) p.SlotStatus=LobbySlotStatus.OccupiedByBot;
         session.CurrentPlayer.SlotStatus=LobbySlotStatus.Occupied;
-        c.PrepareDecks(scenario,human); c.BeginDeckLoad(loader);
+        c.PrepareDecks(scenario,human); c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(c._battleAiDecks.Count==1 && c._battleAiDecks.ContainsKey(5), "1v1 must keep only first Bravo AI");
         Check(session.CurrentPlayer.SlotStatus==LobbySlotStatus.Occupied && session.Players[5].SlotStatus==LobbySlotStatus.OccupiedByBot, "Human or active enemy was locked");
         var stock=Request(901,UnitCategoryType.Vehicles);
@@ -339,10 +361,11 @@ $suffix = @'
         c.StopDeckOverrides();
         var inactive=Wave(3,stock);
         Check(ReferenceEquals(Activate(inactive),inactive.UnitInfo), "Disposal left disabled-slot suppression active");
-        PreloadSharedPlayerDeck.IsMissionRestart=true; c.BeginDeckLoad(loader);
+        PreloadSharedPlayerDeck.IsMissionRestart=true; c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(Activate(Wave(3,stock)).Units.Count==0, "Restart lost disabled slot snapshot");
         PreloadSharedPlayerDeck.IsMissionRestart=false;
         ScenariosService.ActiveScenario=new ScenarioSource {Folder="other",Name=scenario.Name,MetaFile=scenario.MetaFile};
+        c.ApplyMapOptions(new MapRuntimeContext(), new MapLoadRequest { Scenario = ScenariosService.ActiveScenario });
         Check(ReferenceEquals(Activate(inactive),inactive.UnitInfo) && c._battleDisabledAi.Count==0, "Another map inherited disabled slots");
         ScenariosService.ActiveScenario=scenario;
         c.RefreshAiSlots();
@@ -352,8 +375,8 @@ $suffix = @'
     public static string Run() {
         passed = 0;
         var schedule = new AirReinforcements();
-        var clock = new Game();
-        schedule.Bind(clock);
+        var clock = schedule.Clock;
+        schedule.Bind(new GameSessionContext());
         var plane = new DeckSlotModel {UnitID=8,Category=UnitCategoryType.Aircrafts};
         var gunship = new DeckSlotModel {UnitID=9,Category=UnitCategoryType.Helicopters};
         var both = new List<DeckSlotModel>{plane,gunship};
@@ -378,6 +401,21 @@ $suffix = @'
         foreach (int id in new[] {5,6,13,14,15}) bravo.Slots.Add(new Slot { BotId = id, PlayerName = "Bravo " + id });
         scenario.MetaFile.Teams.Add(alpha); scenario.MetaFile.Teams.Add(bravo);
         c._maps.Add(scenario);
+        var runtime = new MapRuntimeContext();
+        var request = new MapLoadRequest { Scenario = scenario, Mode = MapRuntimeMode.Gameplay };
+        c._optionScenario = scenario;
+        c._pendingOptions[11] = 30;
+        c.ApplyMapOptions(runtime, request);
+        Check(runtime.Options[11] == 30, "Matching local launch did not receive the chosen map option");
+        GameCompatibility.IsOffline = false;
+        runtime.Options.Clear();
+        c.ApplyMapOptions(runtime, request);
+        Check(runtime.Options.Count == 0 && c._pendingOptions.Count == 0, "Online transition received local map options");
+        GameCompatibility.IsOffline = true;
+        c._optionScenario = scenario;
+        c._pendingOptions[11] = 15;
+        c.ApplyMapOptions(runtime, new MapLoadRequest { Scenario = scenario, Mode = MapRuntimeMode.MissionEditor });
+        Check(runtime.Options.Count == 0, "Map options leaked into the mission editor");
         service = new DeckService { Available = new List<IDeckDataModel> { human, null, armor, air } };
         c.RefreshDecks();
         Check(c._aiSlots.Count == 9, "Expected nine AI slots, excluding first Alpha human");
@@ -408,14 +446,14 @@ $suffix = @'
         Check(ReferenceEquals(c._battleAiDecks[10], human), "Default bot must follow chosen player deck");
         Check(!PreloadSharedPlayerDeck.IsMissionRestart, "Restart flag not reset");
         var loader = new MissionLoader();
-        var session = loader._game.GameSession;
+        var session = loader._gameSession;
         session.CurrentPlayer = new Player { UID = 2 };
         foreach (int id in new[] {2,3,10,11,12,5,6,13,14,15}) session.Players[id] = new Player { UID = id };
         ScenariosService.ActiveScenario = scenario;
         IDeckDataModel requested = new Deck { Name = "RU default" };
         c.OverrideDeckAssignment(3, ref requested);
         Check(requested.Name == "RU default", "Plan must not apply before the correct load binds it");
-        c.BeginDeckLoad(loader);
+        c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(c._deckOverridesActive && !c._aiLoadPending && c._aiRestartAllowed, "Load did not bind choices");
         var economy = new Dictionary<int, IDeckDataModel>();
         var shop = new Dictionary<int, IDeckDataModel>();
@@ -447,34 +485,41 @@ $suffix = @'
         Check(ReferenceEquals(requested, human), "Non-bot player was overridden");
         session.Players[5].IsBot = true;
 
+        c.ApplyMapOptions(runtime, request);
+        c.StopDeckOverrides();
+        Check(!PreloadSharedPlayerDeck.IsMissionRestart, "Fixture for unflagged native restart had a restart flag");
+        c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = scenario });
+        Check(c._deckOverridesActive && c._battleAiDecks[3] == armor, "Reload through the current map transition lost the selected roster");
+
         c.StopDeckOverrides();
         requested = human;
         c.OverrideDeckAssignment(3, ref requested);
         Check(ReferenceEquals(requested, human) && !c._deckOverridesActive, "Battle disposal left enforcement active");
         PreloadSharedPlayerDeck.IsMissionRestart = true;
-        c.BeginDeckLoad(loader);
+        c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         c.OverrideDeckAssignment(3, ref requested);
         Check(ReferenceEquals(requested, armor), "Restart did not restore choices");
         PreloadSharedPlayerDeck.IsMissionRestart = false;
-        c.BeginDeckLoad(loader);
+        c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         requested = human;
         c.OverrideDeckAssignment(3, ref requested);
         Check(ReferenceEquals(requested, human) && c._battleAiDecks.Count == 0, "Unrelated launch inherited choices");
 
-        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader);
+        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         ScenariosService.ActiveScenario = new ScenarioSource { Folder = "other", Name = scenario.Name, MetaFile = scenario.MetaFile };
+        c.ApplyMapOptions(new MapRuntimeContext(), new MapLoadRequest { Scenario = ScenariosService.ActiveScenario });
         requested = human;
         c.OverrideDeckAssignment(3, ref requested);
         Check(ReferenceEquals(requested, human) && !c._deckOverridesActive, "Different scenario inherited live hook");
-        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader);
+        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(c._battleAiDecks.Count == 0, "Different scenario accepted pending plan");
         ScenariosService.ActiveScenario = scenario;
         c.PrepareDecks(scenario, human);
         session.CurrentPlayer = null;
-        c.BeginDeckLoad(loader);
+        c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         Check(c._battleAiDecks.Count == 0 && !c._deckOverridesActive, "Missing human must fail closed");
         session.CurrentPlayer = session.Players[2];
-        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader);
+        c.PrepareDecks(scenario, human); c.BeginDeckLoad(loader, new ScenarioDataHandler { LoadSource = ScenariosService.ActiveScenario });
         session.CurrentPlayer = null;
         requested = air;
         c.OverrideDeckAssignment(3, ref requested);
@@ -516,7 +561,7 @@ $suffix = @'
         scenario.MetaFile.Teams = null;
         c.RefreshAiSlots();
         Check(c._aiSlots.Count == 0, "Missing teams retained slots");
-        return "PASS: " + passed + " team sizes, disabled AI waves, deck selection, loadouts, callback counts, input restoration, and lifecycle checks.";
+        return "PASS: " + passed + " team sizes, disabled AI waves, deck selection, loadouts, callback counts, input restoration, map options, and lifecycle checks.";
     }
 }}
 '@
@@ -533,12 +578,12 @@ if ($ExportHarness) {
         c._aiSlots.Add(new AiSlot {PlayerUid=3, Name="AI", DeckIndex=0, TeamSide=1});
         c._aiSlots.Add(new AiSlot {PlayerUid=4, Name="Disabled", TeamSide=0, Enabled=false});
         var loader = new MissionLoader();
-        loader._game.GameSession.Players[4] = new Player {UID=4};
-        loader._game.GameSession.CurrentPlayer = new Player {UID=2};
-        loader._game.GameSession.Players[3] = new Player {UID=3};
+        loader._gameSession.Players[4] = new Player {UID=4};
+        loader._gameSession.CurrentPlayer = new Player {UID=2};
+        loader._gameSession.Players[3] = new Player {UID=3};
         c.PrepareDecks(scenario,human);
         // Real Harmony dispatches the production prefix here, possibly twice.
-        loader.LoadPlayersDeck();
+        loader.LoadPlayersDeck(new ScenarioDataHandler { LoadSource = scenario });
         var node = Wave(3, Request(901,UnitCategoryType.Vehicles));
         var sharedInput = node.UnitInfo;
         node.OnActivated();
@@ -546,7 +591,7 @@ if ($ExportHarness) {
         var closedInput = closed.UnitInfo;
         closed.OnActivated();
         return c._deckOverridesActive && c._battleAiDecks.Count==1
-            && loader._game.GameSession.Players[4].SlotStatus==LobbySlotStatus.Locked
+            && loader._gameSession.Players[4].SlotStatus==LobbySlotStatus.Locked
             && closed.Completed && closed.Units.Count==0 && closed.NativeRequest==null
             && ReferenceEquals(closed.UnitInfo,closedInput)
             && node.NativeRequest.Units[0].UnitID==123
