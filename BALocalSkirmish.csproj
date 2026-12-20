@@ -1,0 +1,50 @@
+
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>BALocalSkirmish</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+
+    <GameDir Condition="'$(GameDir)' == ''">D:\Games\Broken Arrow</GameDir>
+    <ML>$(GameDir)\MelonLoader\net6</ML>
+    <IL2>$(GameDir)\MelonLoader\Il2CppAssemblies</IL2>
+  </PropertyGroup>
+
+  <ItemGroup>
+  <Compile Include="LocalSkirmish.cs" />
+  <Compile Include="SelectionPicker.cs" />
+  <Compile Include="AirReinforcements.cs" />
+  <Compile Include="AirDiagnostics.cs" />
+  <Compile Include="GameServices.cs" />
+  <Compile Include="TypeDump.cs" />
+  <Compile Include="EndDiagnostics.cs" />
+  <Compile Include="EconDump.cs" />
+  <Compile Include="EconWatch.cs" />
+</ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="MelonLoader"><HintPath>$(ML)\MelonLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(ML)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(ML)\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Common"><HintPath>$(ML)\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2Cppmscorlib"><HintPath>$(IL2)\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppSystem"><HintPath>$(IL2)\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppBrokenArrow"><HintPath>$(IL2)\Il2CppBrokenArrow.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppNetworkCommon"><HintPath>$(IL2)\Il2CppNetworkCommon.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppDefaultEcs"><HintPath>$(IL2)\Il2CppDefaultEcs.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppUniTask"><HintPath>$(IL2)\Il2CppUniTask.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppVContainer"><HintPath>$(IL2)\Il2CppVContainer.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(IL2)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(IL2)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(IL2)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(IL2)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(IL2)\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UIModule"><HintPath>$(IL2)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(IL2)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(IL2)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
