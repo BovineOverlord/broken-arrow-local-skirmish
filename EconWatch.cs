@@ -15,7 +15,7 @@ namespace BALocalSkirmish
     {
         // Human-only bonus: your own income is set to HumanIncome; starting cash, AI and enemy are untouched.
         internal const bool HumanCheat = true;
-        internal const float HumanIncome = 1000f;
+        internal const float HumanIncome = 300f;
 
         internal static bool IsHuman(int uid)
         {
