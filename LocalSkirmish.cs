@@ -33,7 +33,7 @@ using Il2CppBrokenArrow.MissionEditor.Inspector;
 using Il2CppBrokenArrow.Shared.Ecs;
 using Il2CppNetworkCommon.Enums.Common;
 
-[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.9.0", "BovineOverlord")]
+[assembly: MelonInfo(typeof(BALocalSkirmish.Core), "BA Local Skirmish", "2.10.1", "BovineOverlord")]
 [assembly: MelonGame(null, null)]
 // Hooks are installed explicitly below so failures can block launching. Without this
 // opt-out, MelonLoader installs them again and the second load prefix clears the plan.
@@ -125,7 +125,7 @@ namespace BALocalSkirmish
         public override void OnInitializeMelon()
         {
             Instance = this;
-            LoggerInstance.Msg("BA Local Skirmish v2.9.0 initializing (manual patch registration only)...");
+            LoggerInstance.Msg("BA Local Skirmish v2.10.1 initializing (manual patch registration only)...");
             Patch(typeof(CreateLobbyPatch));
             // Diagnostics only (log why a battle ends); a failure here never blocks launching.
             foreach (var t in new[] { typeof(EndLogWinnerFound), typeof(EndLogStopGameMode), typeof(EndLogStartCheck),
